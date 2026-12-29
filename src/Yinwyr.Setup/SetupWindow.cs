@@ -91,9 +91,7 @@ internal sealed unsafe class SetupWindow
         statusText = uninstallMode
             ? "Choose what to remove from this PC."
             : (isUpdate ? $"Update YINWYR to {version}" : $"Install YINWYR {version}");
-        detailText = uninstallMode
-            ? paths.AppDir
-            : paths.AppDir;
+        detailText = paths.AppDir;
         UpdateLayout();
     }
 
@@ -103,8 +101,8 @@ internal sealed unsafe class SetupWindow
         cancelRect = new Rect(LogicalW - 256, LogicalH - 58, 96, 38);
         vaultCheckRect = new Rect(28, 208, LogicalW - 56, 28);
         prefsCheckRect = new Rect(28, 242, LogicalW - 56, 28);
-        startMenuCheckRect = new Rect(28, 236, LogicalW - 56, 26);
-        desktopCheckRect = new Rect(28, 266, LogicalW - 56, 26);
+        startMenuCheckRect = new Rect(28, 236, LogicalW - 56, 28);
+        desktopCheckRect = new Rect(28, 266, LogicalW - 56, 28);
     }
 
     internal int Run()
@@ -386,12 +384,12 @@ internal sealed unsafe class SetupWindow
         }
 
         string subtitle = uninstallMode ? "Uninstall from this PC" : $"Windows x64  ·  {version}";
-        DrawTextLine(g, subtitle, 10, false, 0xFF9E9E9E, Scale(29), Scale(94), Scale(260), Scale(22));
+        DrawTextLine(g, subtitle, 12, false, 0xFFAAAAAA, Scale(29), Scale(94), Scale(260), Scale(22));
 
         FillRectColor(g, 0xFF222222, 0, heroH, w, 1);
 
         uint statusColor = state == State.Failed ? 0xFFF08B90 : 0xFFF5F5F5;
-        DrawTextLine(g, statusText, 11.5f, true, statusColor, Scale(28), Scale(178), w - Scale(56), Scale(26));
+        DrawTextLine(g, statusText, 15, true, statusColor, Scale(28), Scale(178), w - Scale(56), Scale(26));
 
         if (uninstallMode && state != State.Working && state != State.Done)
         {
@@ -400,13 +398,13 @@ internal sealed unsafe class SetupWindow
         }
         else if (!uninstallMode && state == State.Ready)
         {
-            DrawTextLine(g, detailText, 9.2f, false, 0xFF949494, Scale(28), Scale(206), w - Scale(56), Scale(24));
+            DrawTextLine(g, detailText, 12, false, 0xFFAAAAAA, Scale(28), Scale(206), w - Scale(56), Scale(24), trimPath: true);
             DrawCheckbox(g, startMenuCheckRect, "Create Start Menu shortcut", createStartMenu, hoverId == IdStartMenuCheck);
             DrawCheckbox(g, desktopCheckRect, "Create Desktop shortcut", createDesktop, hoverId == IdDesktopCheck);
         }
         else
         {
-            DrawTextLine(g, detailText, 9.5f, false, 0xFF949494, Scale(28), Scale(210), w - Scale(56), Scale(42));
+            DrawTextLine(g, detailText, 12, false, 0xFFAAAAAA, Scale(28), Scale(210), w - Scale(56), Scale(42));
             if (state == State.Working || state == State.Done)
             {
                 int barX = Scale(28);
@@ -460,7 +458,7 @@ internal sealed unsafe class SetupWindow
     {
         int x = Scale(r.X);
         int y = Scale(r.Y);
-        int box = Scale(16);
+        int box = Scale(18);
         int by = y + (Scale(r.H) - box) / 2;
 
         uint boxFill = isChecked ? 0xFFF5F5F5 : (hovered ? 0xFF242424 : 0xFF141414);
@@ -470,11 +468,12 @@ internal sealed unsafe class SetupWindow
         if (isChecked)
         {
             GdipCreatePen1(0xFF080808, Scale(2f), 2, out nint pen);
-            GdipDrawLine(g, pen, x + Scale(3.5f), by + Scale(8.2f), x + Scale(6.8f), by + Scale(11.6f));
-            GdipDrawLine(g, pen, x + Scale(6.8f), by + Scale(11.6f), x + Scale(12.5f), by + Scale(4.6f));
+            GdipDrawLine(g, pen, x + Scale(4.5f), by + Scale(9.2f), x + Scale(7.8f), by + Scale(12.6f));
+            GdipDrawLine(g, pen, x + Scale(7.8f), by + Scale(12.6f), x + Scale(13.5f), by + Scale(5.6f));
             GdipDeletePen(pen);
         }
-        DrawTextLine(g, label, 10, false, 0xFFEAEAEA, x + box + Scale(10), y + Scale(3), Scale(r.W) - box - Scale(10), Scale(r.H));
+        int labelOffset = box + Scale(10);
+        DrawTextLine(g, label, 14, false, 0xFFEAEAEA, x + labelOffset, y, Scale(r.W) - labelOffset, Scale(r.H), centerVertically: true);
     }
 
     private void DrawButton(nint g, Rect r, string label, uint fill, uint border, uint textColor, bool hovered, bool pressed)
@@ -491,7 +490,7 @@ internal sealed unsafe class SetupWindow
         GdipSetStringFormatAlign(fmt, 1);
         GdipSetStringFormatLineAlign(fmt, 1);
         GdipCreateFontFamilyFromName("Segoe UI", 0, out nint fam);
-        GdipCreateFont(fam, Scale(9.8f), 1, 2, out nint font);
+        GdipCreateFont(fam, Scale(13), 1, 2, out nint font);
         GdipCreateSolidFill(textColor, out nint brush);
         var layout = new RectF(x, y, w, h);
         GdipDrawString(g, label, label.Length, font, in layout, fmt, brush);
@@ -501,12 +500,17 @@ internal sealed unsafe class SetupWindow
         GdipDeleteStringFormat(fmt);
     }
 
-    private void DrawTextLine(nint g, string text, float ptSize, bool bold, uint color, int x, int y, int w, int h)
+    private void DrawTextLine(nint g, string text, float size, bool bold, uint color, int x, int y, int w, int h,
+        bool centerVertically = false, bool trimPath = false)
     {
-        GdipCreateStringFormat(0, 0, out nint fmt);
-        GdipSetStringFormatTrimming(fmt, 3);
+        const int noWrap = 0x1000;
+        const int ellipsisCharacter = 3;
+        const int ellipsisPath = 5;
+        GdipCreateStringFormat(trimPath ? noWrap : 0, 0, out nint fmt);
+        GdipSetStringFormatTrimming(fmt, trimPath ? ellipsisPath : ellipsisCharacter);
+        if (centerVertically) GdipSetStringFormatLineAlign(fmt, 1);
         GdipCreateFontFamilyFromName("Segoe UI", 0, out nint fam);
-        GdipCreateFont(fam, Scale(ptSize), bold ? 1 : 0, 2, out nint font);
+        GdipCreateFont(fam, Scale(size), bold ? 1 : 0, 2, out nint font);
         GdipCreateSolidFill(color, out nint brush);
         var layout = new RectF(x, y, w, h);
         GdipDrawString(g, text, text.Length, font, in layout, fmt, brush);
