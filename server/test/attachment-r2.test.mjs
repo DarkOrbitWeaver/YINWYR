@@ -53,7 +53,8 @@ it("retains R2 cleanup work across a lost write reply and a failed delete", asyn
       return data ? { size: data.length, arrayBuffer: async () => data.buffer } : null;
     },
     async delete(keys) {
-      if (failDelete) throw new Error("R2 delete failed");
+      if (failDelete && keys.some(key => key.includes("/" + "07".repeat(16) + "/")))
+        throw new Error("R2 delete failed");
       for (const key of keys) blobs.delete(key);
     },
   };
@@ -90,17 +91,21 @@ it("retains R2 cleanup work across a lost write reply and a failed delete", asyn
   expect((await send("read", [[2, 0]])).status).toBe(404);
   expect(blobs.size).toBe(1);
   media = store(db, bucket);
-  failDelete = false;
-  await media.alarm();
-  expect(blobs.size).toBe(0);
-  expect((await send("reserve", [[2, 1], [3, [digest]]])).status).toBe(409);
 
   id[0] = 8;
   expect((await send("reserve", [[2, 1], [3, [digest]]])).status).toBe(200);
   expect((await send("put", [[2, 0], [3, ciphertext]])).status).toBe(200);
-  db.exec("UPDATE attachments SET expires_at=0");
+  db.prepare("UPDATE attachments SET expires_at=0 WHERE id=?").run(Buffer.from(id).toString("hex"));
+  await media.alarm();
+  expect(blobs.size).toBe(1);
+  expect(db.prepare("SELECT retry_after FROM attachment_r2_objects").get().retry_after).toBeGreaterThan(0);
+
+  failDelete = false;
+  db.exec("UPDATE attachment_r2_objects SET retry_after=0");
   await media.alarm();
   expect(blobs.size).toBe(0);
+  id[0] = 7;
+  expect((await send("reserve", [[2, 1], [3, [digest]]])).status).toBe(409);
 
   id[0] = 9;
   expect((await send("reserve", [[2, 1], [3, [digest]]])).status).toBe(200);

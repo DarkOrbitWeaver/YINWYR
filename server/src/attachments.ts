@@ -7,7 +7,7 @@ const chunkBytes = 256 * 1024;
 const tagBytes = 16;
 const maxFileBytes = 8 * 1024 * 1024;
 const maxStoredBytes = 32 * 1024 * 1024;
-const maxAccountBytes = 16 * 1024 * 1024;
+const maxAccountBytes = 10 * 1024 * 1024;
 const maxObjectCount = 256;
 const maxAccountObjects = 64;
 const maxPendingObjects = 6;
@@ -16,7 +16,7 @@ const cleanupIntervalMs = 15 * 60 * 1000;
 const deliverySeconds = 7 * 24 * 3600;
 const daySeconds = 24 * 3600;
 const maxOperations = 4000;
-const maxAccountOperations = 512;
+const maxAccountOperations = maxOperations / 20;
 const maxDailyAccountBytes = 32 * 1024 * 1024;
 
 type ObjectRow = {
@@ -47,7 +47,7 @@ export class AttachmentStore extends DurableObject<Env> {
         PRIMARY KEY(id, chunk_index)
       );
       CREATE TABLE IF NOT EXISTS attachment_r2_objects (
-        id TEXT PRIMARY KEY, chunk_count INTEGER NOT NULL
+        id TEXT PRIMARY KEY, chunk_count INTEGER NOT NULL, retry_after INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS attachment_r2_chunks (
         id TEXT NOT NULL, chunk_index INTEGER NOT NULL, byte_count INTEGER NOT NULL,
@@ -65,6 +65,9 @@ export class AttachmentStore extends DurableObject<Env> {
       );
       INSERT OR IGNORE INTO attachment_budget VALUES(1, 0, 0);
     `);
+    if (!this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(attachment_r2_objects)")
+      .toArray().some(column => column.name === "retry_after"))
+      this.ctx.storage.sql.exec("ALTER TABLE attachment_r2_objects ADD COLUMN retry_after INTEGER NOT NULL DEFAULT 0");
     this.schemaReady = true;
   }
 
@@ -208,7 +211,7 @@ export class AttachmentStore extends DurableObject<Env> {
       sql.exec("INSERT INTO attachments VALUES(?,?,?,?,?,0,?)",
         id, account, device, descriptor.buffer, storedBytes, now + pendingSeconds);
       if (this.env.YINWYR_MEDIA_BLOBS)
-        sql.exec("INSERT INTO attachment_r2_objects VALUES(?,?)", id, digests.length);
+        sql.exec("INSERT INTO attachment_r2_objects(id,chunk_count) VALUES(?,?)", id, digests.length);
     });
   }
 
@@ -391,8 +394,9 @@ export class AttachmentStore extends DurableObject<Env> {
 
   private async scheduleExpiry(): Promise<void> {
     const next = this.ctx.storage.sql.exec<{ next: number | null }>(
-      `SELECT MIN(CASE WHEN state=2 AND id IN (SELECT id FROM attachment_r2_objects)
-                       THEN 0 ELSE expires_at END) AS next FROM attachments`).one().next;
+      `SELECT MIN(MAX(COALESCE(r.retry_after,0), CASE WHEN a.state=2 AND r.id IS NOT NULL
+                       THEN 0 ELSE a.expires_at END)) AS next
+         FROM attachments a LEFT JOIN attachment_r2_objects r ON a.id=r.id`).one().next;
     if (next === null) return;
     const alarm = next * 1000 <= Date.now() ? Date.now() + cleanupIntervalMs : next * 1000;
     const current = await this.ctx.storage.getAlarm();
@@ -407,12 +411,22 @@ export class AttachmentStore extends DurableObject<Env> {
       this.purgeSqlite(now);
       return sql.exec<{ id: string }>(
         `SELECT a.id FROM attachments a JOIN attachment_r2_objects r ON r.id=a.id
-         WHERE a.state=2 OR a.expires_at<=? ORDER BY a.expires_at LIMIT 16`, now).toArray();
+         WHERE (a.state=2 OR a.expires_at<=?) AND r.retry_after<=?
+         ORDER BY a.expires_at LIMIT 16`, now, now).toArray();
     });
+    let failed = 0;
     try {
-      for (const { id } of due) await this.deleteR2(id);
+      for (const { id } of due) {
+        try { await this.deleteR2(id); }
+        catch {
+          failed++;
+          sql.exec("UPDATE attachment_r2_objects SET retry_after=? WHERE id=?",
+            now + cleanupIntervalMs / 1000, id);
+        }
+      }
       this.ctx.storage.transactionSync(() => this.purgeSqlite(now));
     } finally {
+      if (failed > 0) console.warn("attachment_cleanup_retry", { failed });
       await this.scheduleExpiry();
     }
   }

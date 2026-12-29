@@ -95,9 +95,19 @@ it("recovery draws from its own row only after the device proof verifies", async
 it("one account's daily cap blocks only that account", async () => {
   const { db, env } = open();
   const limited = { ...env, YINWYR_MAX_DAILY_REQUESTS: "1000" };
-  for (let i = 0; i < 250; i++) await checkAccountDailyBudget(limited, "a".repeat(64), 1700000000);
-  await expect(checkAccountDailyBudget(limited, "a".repeat(64), 1700000000)).rejects.toMatchObject({ status: 503 });
-  await checkAccountDailyBudget(limited, "b".repeat(64), 1700000000);
+  const now = 1700000000;
+  const account = n => n.toString(16).padStart(64, "0");
+  for (let n = 1; n <= 10; n++) {
+    for (let i = 0; i < 40; i++) {
+      await checkAccountDailyBudget(limited, account(n), now);
+      await checkAndIncrementDailyBudget(limited, "ordinary", now);
+    }
+    await expect(checkAccountDailyBudget(limited, account(n), now)).rejects.toMatchObject({ status: 503 });
+  }
+  await checkAccountDailyBudget(limited, account(11), now);
+  await checkAndIncrementDailyBudget(limited, "ordinary", now);
+  await checkAccountDailyBudget(limited, account(1), now, true);
+  await checkAndIncrementDailyBudget(limited, "critical_revocation", now);
 });
 
 it("a busy unauthenticated route is rate limited per address", async () => {

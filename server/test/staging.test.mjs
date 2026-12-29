@@ -18,6 +18,7 @@ const encoder = new TextEncoder();
 test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticated pull and retry", async () => {
   const key = hex(bytes(32));
   const rp = "yinwyr.test";
+  const dailyBudget = 45_000;
   const bundle = await build({
     stdin: {
       contents: `
@@ -34,13 +35,15 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
               const now = Math.floor(Date.now() / 1000);
               const size = pathname === "/seed-ordinary-bytes" ? 32768 : 1;
               const count = pathname === "/seed-ordinary-bytes" ? 230 : 920;
-              for (let i = 0; i < count; i++) {
-                const id = (0x100000 + i).toString(16).padStart(32, "0");
-                sql.exec("INSERT INTO inbox_items(sequence, delivery_id, digest, ciphertext, is_control, expires_at) VALUES(?,?,?,?,?,?)",
-                  seq++, id, new Uint8Array(48), new Uint8Array(size), 0, now + 3600);
-                bytes += size;
-              }
-              sql.exec("UPDATE mailbox_meta SET next_sequence=?, bytes_stored=? WHERE id=1", seq, bytes);
+              this.ctx.storage.transactionSync(() => {
+                for (let i = 0; i < count; i++) {
+                  const id = (0x100000 + i).toString(16).padStart(32, "0");
+                  sql.exec("INSERT INTO inbox_items(sequence, delivery_id, digest, ciphertext, is_control, expires_at) VALUES(?,?,?,?,?,?)",
+                    seq++, id, new Uint8Array(48), new Uint8Array(size), 0, now + 3600);
+                  bytes += size;
+                }
+                sql.exec("UPDATE mailbox_meta SET next_sequence=?, bytes_stored=? WHERE id=1", seq, bytes);
+              });
               return new Response("seeded");
             }
             return super.fetch(request);
@@ -56,9 +59,6 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
             }
             if (pathname === "/seed-tombstones" || pathname === "/seed-active" || pathname === "/seed-global-full") {
               const sql = this.ctx.storage.sql;
-              sql.exec("DELETE FROM attachment_chunks");
-              sql.exec("DELETE FROM attachments");
-              sql.exec("DELETE FROM attachment_operations");
               const now = Math.floor(Date.now() / 1000);
               const seed = (prefix, count, account, state, byteCount) => {
                 const expiry = now + (state === 2 ? 3600 : 7 * 24 * 3600);
@@ -68,9 +68,14 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
                     new Uint8Array([1]), byteCount, state, expiry);
                 }
               };
-              if (pathname === "/seed-tombstones") seed("c", 256, "f".repeat(64), 2, 0);
-              else if (pathname === "/seed-active") seed("a", 64, "a".repeat(64), 1, 17);
-              else seed("b", 256, "d".repeat(64), 1, 17);
+              this.ctx.storage.transactionSync(() => {
+                sql.exec("DELETE FROM attachment_chunks");
+                sql.exec("DELETE FROM attachments");
+                sql.exec("DELETE FROM attachment_operations");
+                if (pathname === "/seed-tombstones") seed("c", 256, "f".repeat(64), 2, 0);
+                else if (pathname === "/seed-active") seed("a", 64, "a".repeat(64), 1, 17);
+                else seed("b", 256, "d".repeat(64), 1, 17);
+              });
               return new Response("seeded");
             }
             return super.fetch(request);
@@ -87,7 +92,7 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     host: "127.0.0.1", port: 0, workers: [{
       name: "yw-stage", modules: true, script: bundle.outputFiles[0].text,
       compatibilityDate: "2026-12-01",
-      bindings: { YINWYR_STAGING_ACCESS_KEY: key, YINWYR_MAX_DAILY_REQUESTS: "1000", YINWYR_ENABLE_HISTORY: "false", YINWYR_ENABLE_CONTROL: "true", YINWYR_ENABLE_GROUP_ORDERING: "true", YINWYR_ENABLE_OWNER_RELAY: "true", YINWYR_ENABLE_ATTACHMENTS: "true" },
+      bindings: { YINWYR_STAGING_ACCESS_KEY: key, YINWYR_MAX_DAILY_REQUESTS: String(dailyBudget), YINWYR_ENABLE_HISTORY: "false", YINWYR_ENABLE_CONTROL: "true", YINWYR_ENABLE_GROUP_ORDERING: "true", YINWYR_ENABLE_OWNER_RELAY: "true", YINWYR_ENABLE_ATTACHMENTS: "true" },
       d1Databases: { YINWYR_ACCOUNTS: "yw-stage-db" },
       durableObjects: {
         YINWYR_INBOX: { className: "TestInboxMailbox", useSQLite: true, unsafeUniqueKey: "yw-inbox" },
@@ -447,16 +452,17 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
 
     const day=new Date().toISOString().slice(0,10);
     const quotaUsed = async () => (await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count;
-    await db.prepare("UPDATE daily_quotas SET request_count=948 WHERE day_utc=?").bind(day).run();
+    const ordinaryCeiling = Math.floor(dailyBudget * 0.95);
+    await db.prepare("UPDATE daily_quotas SET request_count=? WHERE day_utc=?").bind(ordinaryCeiling - 2, day).run();
     // Rejected anonymous requests (revoked destination) never reach the shared budget.
     const rejected=await Promise.all(Array.from({length:12},()=>post("inbox/put",fields(b.device,cap,bytes(16),ciphertext,digest,now+600))));
     expect(rejected.every(r=>r.status===404)).toBe(true);
-    expect(await quotaUsed()).toBe(948);
+    expect(await quotaUsed()).toBe(ordinaryCeiling - 2);
     // Twelve concurrent authorized pulls still admit exactly the two slots left under the ceiling.
     const race=await Promise.all(Array.from({length:12},()=>authorized(a, at, "inbox/pull", pull)));
     expect(race.filter(r=>r.status===200)).toHaveLength(2);
     expect(race.filter(r=>r.status===503)).toHaveLength(10);
-    expect(await quotaUsed()).toBe(950);
+    expect(await quotaUsed()).toBe(ordinaryCeiling);
     const controlBody = fields(bytes(32), bytes(48), bytes(32));
     // A failed critical request proves nothing: it spends the failed-critical row
     // and leaves the shared budget and the sign-in row for their own work.
@@ -466,26 +472,28 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect((await post("control", controlBody)).status).toBe(401);
     expect((await post("control", controlBody)).status).toBe(401);
     expect(await failedRow()).toBe(failedBefore + 2);
-    expect(await quotaUsed()).toBe(950);
+    expect(await quotaUsed()).toBe(ordinaryCeiling);
     expect((await post("inbox/put", fields(b.device, cap, bytes(16), ciphertext, digest, now + 600))).status).toBe(404);
     expect((await authorized(charlie, charlieToken, "control", controlBody)).status).toBe(403);
-    expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(951);
-    await db.prepare("UPDATE daily_quotas SET request_count=999 WHERE day_utc=?").bind(day).run();
+    expect(await quotaUsed()).toBe(ordinaryCeiling + 1);
+    await db.prepare("UPDATE daily_quotas SET request_count=? WHERE day_utc=?").bind(dailyBudget - 1, day).run();
     const controlRace = await Promise.all([
       authorized(charlie, charlieToken, "control", controlBody),
       authorized(charlie, charlieToken, "control", controlBody)
     ]);
     expect(controlRace.map(response => response.status).sort()).toEqual([403, 503]);
-    expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(1000);
+    expect(await quotaUsed()).toBe(dailyBudget);
     expect((await authorized(charlie, charlieToken, "control", controlBody)).status).toBe(503);
     expect((await post("control", controlBody)).status).toBe(401);
-    expect(await quotaUsed()).toBe(1000);
+    expect(await quotaUsed()).toBe(dailyBudget);
     // Unauthenticated endpoints have their own small row (20% of the configured budget).
     const unauthRow = day + ":unauthenticated";
-    await db.prepare("INSERT INTO daily_quotas(day_utc,request_count,write_count) VALUES(?,199,199) ON CONFLICT(day_utc) DO UPDATE SET request_count=199").bind(unauthRow).run();
+    const unauthUsed = Math.floor(dailyBudget * 0.2) - 1;
+    await db.prepare("INSERT INTO daily_quotas(day_utc,request_count,write_count) VALUES(?,?,?) ON CONFLICT(day_utc) DO UPDATE SET request_count=excluded.request_count")
+      .bind(unauthRow, unauthUsed, unauthUsed).run();
     expect((await post("auth/start", fields("login", b.account))).status).toBe(200);
     expect((await post("auth/start", fields("login", b.account))).status).toBe(503);
-    expect(await quotaUsed()).toBe(1000);
+    expect(await quotaUsed()).toBe(dailyBudget);
   } finally {
     await worker.dispose();
     rmSync(storage, { recursive: true, force: true });

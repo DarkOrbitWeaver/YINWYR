@@ -245,12 +245,13 @@ export async function checkAndIncrementDailyBudget(
 // Authorized work also gets a per-account daily cap so one signed-in account in a
 // retry loop cannot spend the shared ordinary row for everyone. The row is keyed by
 // a hash of the account ID so the quota table holds no raw account identifier.
-export async function checkAccountDailyBudget(env: Env, accountId: string, nowSec: number): Promise<void> {
+export async function checkAccountDailyBudget(env: Env, accountId: string, nowSec: number, critical = false): Promise<void> {
   const configured = configuredBudget(env);
   const dayUtc = utcDay(nowSec);
-  const ceiling = Math.max(50, Math.floor(configured * 25 / 100));
+  const ceiling = critical ? Math.max(16, Math.floor(configured / 1000)) : Math.max(40, Math.floor(configured / 50));
+  const row = critical ? "account-critical" : "account";
   const accountHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-account-quota-v1:${accountId}`)));
-  if (await reserveDailyRow(env, `${dayUtc}:account:${accountHash}`, ceiling)) return;
+  if (await reserveDailyRow(env, `${dayUtc}:${row}:${accountHash}`, ceiling)) return;
   throw new ApiError(503, "service_busy", "This account reached its daily request limit; try again later.",
     secondsUntilUtcMidnight(nowSec));
 }

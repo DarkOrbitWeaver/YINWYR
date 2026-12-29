@@ -116,10 +116,11 @@ export async function purgeStaleRows(env: Env, nowSec: number): Promise<void> {
 }
 
 export async function retryPendingPurges(env: Env, nowSec: number): Promise<number> {
-  let rows: Array<{ id: number; kind: string; target_id: string; account_id: string; attempts: number; history_floor: number | null }>;
+  let rows: Array<{ id: number; kind: string; target_id: string; account_id: string; attempts: number;
+    history_floor: number | null; created_at: number }>;
   try {
     const res = await env.YINWYR_ACCOUNTS.prepare(
-      `SELECT id, kind, target_id, account_id, attempts, history_floor FROM pending_purges
+      `SELECT id, kind, target_id, account_id, attempts, history_floor, created_at FROM pending_purges
        WHERE dead_lettered = 0 AND next_attempt_at <= ? ORDER BY next_attempt_at LIMIT 16`
     ).bind(nowSec).all<typeof rows[number]>();
     rows = res.results ?? [];
@@ -128,6 +129,8 @@ export async function retryPendingPurges(env: Env, nowSec: number): Promise<numb
     throw err;
   }
   let cleared = 0;
+  let exhausted = 0;
+  let oldestExhaustedSeconds = 0;
   for (const row of rows) {
     let ok = false;
     let errorReason = "unknown";
@@ -145,7 +148,7 @@ export async function retryPendingPurges(env: Env, nowSec: number): Promise<numb
         resp = await env.YINWYR_HISTORY.get(env.YINWYR_HISTORY.idFromName(row.target_id))
           .fetch(request);
       } else if (row.kind === "media") {
-        if (!env.YINWYR_MEDIA) { ok = true; }
+        if (!env.YINWYR_MEDIA) { errorReason = "media_binding_missing"; }
         else {
           resp = await env.YINWYR_MEDIA.get(env.YINWYR_MEDIA.idFromName("bounded-pilot-v1"))
             .fetch(new Request("https://yinwyr-media/purge-account", {
@@ -174,19 +177,16 @@ export async function retryPendingPurges(env: Env, nowSec: number): Promise<numb
       const nextAttempts = row.attempts + 1;
       const deadLettered = nextAttempts >= MAX_PURGE_ATTEMPTS ? 1 : 0;
       const delay = Math.min(86400, 60 * (2 ** Math.min(nextAttempts, 10)));
-      await env.YINWYR_ACCOUNTS.prepare(
+      const updated = await env.YINWYR_ACCOUNTS.prepare(
         `UPDATE pending_purges SET attempts = ?, next_attempt_at = ?, dead_lettered = ?, last_error = ?
          WHERE id = ? AND history_floor IS ? AND attempts = ?`
       ).bind(nextAttempts, nowSec + delay, deadLettered, errorReason.slice(0, 64), row.id, row.history_floor, row.attempts).run();
-      if (deadLettered === 1) {
-        console.error("pending_purge_dead_letter", {
-          kind: row.kind,
-          targetPrefix: row.target_id.slice(0, 8),
-          attempts: nextAttempts,
-          errorReason,
-        });
+      if (deadLettered === 1 && (updated.meta?.changes ?? 0) === 1) {
+        exhausted++;
+        oldestExhaustedSeconds = Math.max(oldestExhaustedSeconds, nowSec - row.created_at);
       }
     }
   }
+  if (exhausted > 0) console.error("pending_purge_dead_letter", { exhausted, oldestExhaustedSeconds });
   return cleared;
 }
