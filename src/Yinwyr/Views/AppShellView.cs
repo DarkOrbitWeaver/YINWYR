@@ -99,6 +99,7 @@ public sealed partial class AppShellView : UserControl
     private DispatcherTimer? offlineBannerTimer;
     private static readonly TimeSpan OfflineBannerDelay = TimeSpan.FromSeconds(3.5);
     private bool serviceConnected = true;
+    private bool serviceAtCapacity;
     private CancellationTokenSource? statusBannerHide;
     private readonly bool UseCompactCallBanner;
     private bool callBannerHidden;
@@ -308,11 +309,14 @@ public sealed partial class AppShellView : UserControl
         }));
     }
 
-    internal void SetConnectionState(bool connected, bool immediate = false)
+    internal void SetConnectionState(bool connected, bool immediate = false, bool atCapacity = false)
     {
         if (securityWarningActive) return;
-        if (serviceConnected == connected && !(!connected && immediate && !connectionBanner.IsVisible)) return;
+        atCapacity = !connected && atCapacity;
+        if (serviceConnected == connected && serviceAtCapacity == atCapacity &&
+            (connected || !immediate || connectionBanner.IsVisible)) return;
         serviceConnected = connected;
+        serviceAtCapacity = atCapacity;
         settingsPane.SetConnectionState(connected);
         if (connected)
         {
@@ -322,13 +326,13 @@ public sealed partial class AppShellView : UserControl
             AutomationProperties.SetName(connectionBanner, "");
             return;
         }
-        if (immediate)
+        if (immediate || atCapacity || connectionBanner.IsVisible)
         {
             offlineBannerTimer?.Stop();
-            ShowOfflineBanner();
+            ShowConnectionBanner();
             return;
         }
-        if (connectionBanner.IsVisible || offlineBannerTimer?.IsEnabled == true) return;
+        if (offlineBannerTimer?.IsEnabled == true) return;
         offlineBannerTimer ??= CreateOfflineBannerTimer();
         offlineBannerTimer.Start();
     }
@@ -339,12 +343,12 @@ public sealed partial class AppShellView : UserControl
         timer.Tick += (_, _) =>
         {
             timer.Stop();
-            if (!serviceConnected) ShowOfflineBanner();
+            if (!serviceConnected) ShowConnectionBanner();
         };
         return timer;
     }
 
-    private void ShowOfflineBanner()
+    private void ShowConnectionBanner()
     {
         if (securityWarningActive) return;
         connectionBanner.Background = Palette.WarningFill;
@@ -354,8 +358,9 @@ public sealed partial class AppShellView : UserControl
         connectionBannerText.TextWrapping = TextWrapping.NoWrap;
         connectionBanner.IsVisible = true;
         AutomationProperties.SetLiveSetting(connectionBannerText, AutomationLiveSetting.Polite);
-        connectionBannerText.Text = "Offline";
-        AutomationProperties.SetName(connectionBanner, "Offline");
+        string status = serviceAtCapacity ? "Service busy" : "Offline";
+        connectionBannerText.Text = status;
+        AutomationProperties.SetName(connectionBanner, status);
     }
 
     internal void ShowSecurityWarning(string message)

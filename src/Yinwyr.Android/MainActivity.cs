@@ -568,6 +568,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 androidGallerySave: (name, kind, bytes, ct, stillAuthorized, commitGate) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized, commitGate),
                 attachmentOpenDirectory: Path.Combine(CacheDir!.AbsolutePath, "open-attachments"),
                 openAttachmentFile: (path, mime, name) => AttachmentFileProvider.Open(this, path, mime, name),
+                revokeAttachmentOpen: AttachmentFileProvider.RevokeOnExpiry(this),
                 verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct),
                 erasePlatformArtifacts: EraseAndroidArtifactsAsync,
                 scanQrCamera: ScanQrWithCameraAsync);
@@ -642,6 +643,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             androidGallerySave: (name, kind, bytes, ct, stillAuthorized, commitGate) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized, commitGate),
             attachmentOpenDirectory: Path.Combine(CacheDir!.AbsolutePath, "open-attachments"),
             openAttachmentFile: (path, mime, name) => AttachmentFileProvider.Open(this, path, mime, name),
+            revokeAttachmentOpen: AttachmentFileProvider.RevokeOnExpiry(this),
             verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct),
             scanQrCamera: ScanQrWithCameraAsync,
             debugHooks: profile?.CreateHooks(() => host, autoUnlock: false, allowImportedTestVault: true));

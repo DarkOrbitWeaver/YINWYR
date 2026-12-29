@@ -8,6 +8,21 @@ namespace Yinwyr.Android;
 [MetaData("android.support.FILE_PROVIDER_PATHS", Resource = "@xml/attachment_open_paths")]
 public sealed class AttachmentFileProvider : FileProvider
 {
+    internal static Action<string> RevokeOnExpiry(Context context)
+    {
+        var application = context.ApplicationContext ?? context;
+        return path =>
+        {
+            try
+            {
+                using var file = new Java.IO.File(path);
+                using var uri = GetUriForFile(application, application.PackageName + ".attachments", file);
+                application.RevokeUriPermission(uri, ActivityFlags.GrantReadUriPermission);
+            }
+            catch (Java.Lang.Exception ex) { throw new IOException("Android could not revoke access to the attachment.", ex); }
+        };
+    }
+
     internal static bool Open(Activity activity, string path, string mimeType, string displayName)
     {
         try

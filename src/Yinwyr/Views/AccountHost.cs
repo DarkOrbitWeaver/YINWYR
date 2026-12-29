@@ -54,6 +54,7 @@ public sealed partial class AccountHost : UserControl
     private readonly Func<string, AttachmentKind, byte[], CancellationToken, Func<bool>?, AttachmentExportGate?, Task<string?>>? androidGallerySave;
     private readonly string? attachmentOpenDirectory;
     private readonly Func<string, string, string, bool>? openAttachmentFile;
+    private readonly Action<string>? revokeAttachmentOpen;
     private readonly Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice;
     private readonly IMediaLibrary? mediaLibrary;
     private readonly IVideoPlaybackHost? videoPlaybackHost;
@@ -137,7 +138,8 @@ public sealed partial class AccountHost : UserControl
         Func<(bool KeepInTrayOnClose, bool StartWithWindows)>? readDesktopBehavior = null,
         Action<bool, bool>? saveDesktopBehavior = null,
         string? attachmentOpenDirectory = null,
-        Func<string, string, string, bool>? openAttachmentFile = null
+        Func<string, string, string, bool>? openAttachmentFile = null,
+        Action<string>? revokeAttachmentOpen = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -162,6 +164,7 @@ public sealed partial class AccountHost : UserControl
         this.androidGallerySave = androidGallerySave;
         this.attachmentOpenDirectory = attachmentOpenDirectory;
         this.openAttachmentFile = openAttachmentFile;
+        this.revokeAttachmentOpen = revokeAttachmentOpen;
         ScheduleAttachmentOpenCleanup();
         this.verifyDevice = verifyDevice;
         this.mediaLibrary = mediaLibrary;
@@ -1418,7 +1421,8 @@ public sealed partial class AccountHost : UserControl
                     }
                     hadPending = true;
                     InboxSyncResult result = await owner.SyncPendingDirectInboxesAsync(ct).ConfigureAwait(false);
-                    Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
+                    bool atCapacity = result.RetryAfterSeconds is not null;
+                    Dispatcher.UIThread.Post(() => shell?.SetConnectionState(!atCapacity, atCapacity: atCapacity));
                     if (result.Changed)
                         Dispatcher.UIThread.Post(() => RefreshAfterInboxSync(owner, result));
                     nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -1426,7 +1430,6 @@ public sealed partial class AccountHost : UserControl
                     if (stillDue is null)
                     {
                         pendingRetryDelayMs = 1500;
-                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
                         Dispatcher.UIThread.Post(() => RefreshWorkspaceAfterBackgroundChange());
                         break;
                     }
@@ -1443,7 +1446,7 @@ public sealed partial class AccountHost : UserControl
                 {
                     if (ct.IsCancellationRequested) break;
                     if (hadPending)
-                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
+                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false, atCapacity: true));
                     delayMilliseconds = MessagingEngine.ComputePendingRetryDelayMs(ex.RetryAfterSeconds, null,
                         DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                         Math.Min(12000, delayMilliseconds + Random.Shared.Next(1500, 3000)));
@@ -1514,13 +1517,20 @@ public sealed partial class AccountHost : UserControl
                     if (owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
                     {
                         bool renewed;
+                        bool renewalAtCapacity = false;
                         long? renewalRetryAfter = null;
                         try
                         {
                             renewed = await owner.RenewSessionAsync(ct).ConfigureAwait(false);
                             signInNeeded = !renewed;
                         }
-                        catch (ServiceBusyException ex) { signInNeeded = false; renewalRetryAfter = ex.RetryAfterSeconds; renewed = false; }
+                        catch (ServiceBusyException ex)
+                        {
+                            signInNeeded = false;
+                            renewalAtCapacity = true;
+                            renewalRetryAfter = ex.RetryAfterSeconds;
+                            renewed = false;
+                        }
                         catch (HttpRequestException ex) { signInNeeded = IsRefusal(ex); renewed = false; }
                         catch (Exception ex) when (IsLocalRefusal(ex)) { signInNeeded = true; renewed = false; }
                         if (!renewed)
@@ -1528,7 +1538,7 @@ public sealed partial class AccountHost : UserControl
                             Dispatcher.UIThread.Post(UpdateServiceAccess);
                             // A refused device is connected; the chat asks for a sign-in instead.
                             bool connected = signInNeeded;
-                            Dispatcher.UIThread.Post(() => shell?.SetConnectionState(connected));
+                            Dispatcher.UIThread.Post(() => shell?.SetConnectionState(connected, atCapacity: renewalAtCapacity));
                             int renewalDelay = renewalRetryAfter is null
                                 ? renewalDelayMs
                                 : MessagingEngine.ComputePendingRetryDelayMs(renewalRetryAfter, null,
@@ -1543,7 +1553,8 @@ public sealed partial class AccountHost : UserControl
                     await owner.ListenForInboxWakeAsync(async token =>
                     {
                         InboxSyncResult result = await owner.SyncDirectInboxesAsync(token).ConfigureAwait(false);
-                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
+                        bool atCapacity = result.RetryAfterSeconds is not null;
+                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(!atCapacity, atCapacity: atCapacity));
                         if (result.Changed) Dispatcher.UIThread.Post(() => RefreshAfterInboxSync(owner, result));
                         await RefreshPendingCallsAsync(owner, token).ConfigureAwait(false);
                     }, ct).ConfigureAwait(false);
@@ -1561,7 +1572,7 @@ public sealed partial class AccountHost : UserControl
                 {
                     busyRetryAfterSeconds = ex.RetryAfterSeconds;
                     Trace.TraceWarning($"Inbox sync disconnected ({ex.GetType().Name}).");
-                    Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
+                    Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false, atCapacity: true));
                 }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException or
                     InvalidOperationException or InvalidDataException or CryptographicException or OperationCanceledException or
@@ -1758,6 +1769,7 @@ public sealed partial class AccountHost : UserControl
     {
         bool renewed = false;
         bool networkFailed = false;
+        bool atCapacity = false;
         try
         {
             renewed = await owner.RenewSessionAsync().ConfigureAwait(false);
@@ -1767,19 +1779,20 @@ public sealed partial class AccountHost : UserControl
             OperationCanceledException or ObjectDisposedException or CryptographicException or InvalidDataException or InvalidOperationException)
         {
             networkFailed = ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException;
+            atCapacity = ex is ServiceBusyException;
             signInNeeded = IsRefusal(ex) || IsLocalRefusal(ex);
             Trace.TraceWarning($"Session renewal failed ({ex.GetType().Name}).");
         }
         if (!Dispatcher.UIThread.CheckAccess())
-            Dispatcher.UIThread.Post(() => FinishSessionRenewal(owner, renewed, networkFailed));
+            Dispatcher.UIThread.Post(() => FinishSessionRenewal(owner, renewed, networkFailed, atCapacity));
         else
-            FinishSessionRenewal(owner, renewed, networkFailed);
+            FinishSessionRenewal(owner, renewed, networkFailed, atCapacity);
     }
 
-    private void FinishSessionRenewal(AccountLifecycle owner, bool renewed, bool networkFailed)
+    private void FinishSessionRenewal(AccountLifecycle owner, bool renewed, bool networkFailed, bool atCapacity)
     {
         if (stopped || stopping || locking is not null || !ReferenceEquals(lifecycle, owner)) return;
-        if (networkFailed) shell?.SetConnectionState(false);
+        if (networkFailed) shell?.SetConnectionState(false, atCapacity: atCapacity);
         else if (renewed) shell?.SetConnectionState(true);
         UpdateServiceAccess();
         if (!renewed) return;

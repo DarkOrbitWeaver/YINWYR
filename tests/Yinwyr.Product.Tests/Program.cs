@@ -451,6 +451,14 @@ internal static partial class Program
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
                 t.IsEffectivelyVisible && t.Text == "Offline"),
             "Losing the connection shows a clean single Offline banner.");
+        shell.SetConnectionState(false, atCapacity: true);
+        Require(shell.GetVisualDescendants().OfType<TextBlock>()
+                .Where(t => t.IsEffectivelyVisible && t.Text is "Offline" or "Service busy").Select(t => t.Text)
+                .SequenceEqual(["Service busy"]),
+            "A service backoff replaces the offline banner.");
+        shell.SetConnectionState(false);
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Offline"),
+            "A lost connection after a service backoff shows Offline again.");
         shell.SetConnectionState(true);
         Require(!shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
                 t.IsEffectivelyVisible && t.Text == "Offline"),
@@ -6473,6 +6481,20 @@ internal static partial class Program
                     workspace.GetVisualDescendants().OfType<TextBlock>()
                         .Any(t => t.IsEffectivelyVisible && t.Text == "This file couldn't be verified."),
                 "A mislabeled file is refused before the system handler or a temporary copy is used.");
+            if (OperatingSystem.IsWindows())
+            {
+                string expired = Path.Combine(openDirectory, "yinwyr-open-expired.txt");
+                File.WriteAllText(expired, "Expired fixture");
+                File.SetCreationTimeUtc(expired, DateTime.UtcNow.AddHours(-1));
+                var revoked = new List<string>();
+                AttachmentOpenFile.CleanupExpired(openDirectory, path =>
+                {
+                    Require(File.Exists(path), "Temporary access is revoked before the expired file is removed.");
+                    revoked.Add(path);
+                });
+                Require(revoked.SequenceEqual([expired]) && !File.Exists(expired) &&
+                    Directory.GetFiles(openDirectory).Length == 1, "Cleanup revokes only the expired file.");
+            }
 
             var textTile = host.DebugShell!.GetVisualDescendants().OfType<Button>()
                 .Single(b => AutomationProperties.GetName(b) == $"Open {textFileName}");

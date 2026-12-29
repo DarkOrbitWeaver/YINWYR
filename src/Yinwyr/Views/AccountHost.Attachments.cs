@@ -17,7 +17,7 @@ public sealed partial class AccountHost
     private void ScheduleAttachmentOpenCleanup()
     {
         if (attachmentOpenDirectory is not { } directory || attachmentOpenCleanup is { IsCompleted: false }) return;
-        attachmentOpenCleanup = Task.Run(() => AttachmentOpenFile.CleanupExpired(directory));
+        attachmentOpenCleanup = Task.Run(() => AttachmentOpenFile.CleanupExpired(directory, revokeAttachmentOpen));
     }
 
     // Runs beside the operation slot, so an upload in progress doesn't stop it.
@@ -989,7 +989,7 @@ public sealed partial class AccountHost
                 workspace.ShowOperationStatus(progress);
                 bytes = await account.OpenDirectAttachmentAsync(chatId, eventId, ct);
                 if (!Current()) return;
-                staged = await Task.Run(() => AttachmentOpenFile.StageAsync(folder, mime, bytes, ct), ct);
+                staged = await Task.Run(() => AttachmentOpenFile.StageAsync(folder, mime, bytes, ct, revokeAttachmentOpen), ct);
                 if (!gate.TryCommit(() => CanRelease() && (isForeground?.Invoke() ?? true),
                     () => opened = launch(staged, mime, AttachmentExportFile.SafeFileName(info.Name))))
                 {
@@ -1014,7 +1014,7 @@ public sealed partial class AccountHost
                 if (bytes is not null) CryptographicOperations.ZeroMemory(bytes);
                 if (staged is not null)
                 {
-                    if (opened) _ = AttachmentOpenFile.ExpireAsync(staged);
+                    if (opened) _ = AttachmentOpenFile.ExpireAsync(staged, revokeAttachmentOpen);
                     else AttachmentOpenFile.Remove(staged);
                 }
                 workspace.ClearOperationStatus(progress);

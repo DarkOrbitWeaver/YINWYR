@@ -71,7 +71,9 @@ public sealed partial class AccountHost
             {
                 if (!fence.IsStillValid(generation) || stopped || stopping || locking is not null ||
                     pinLocked || platformContentHidden) return;
-                if (ex is HttpRequestException or System.Net.WebSockets.WebSocketException)
+                if (ex is Yinwyr.Core.Transport.ServiceBusyException)
+                    shell?.SetConnectionState(false, atCapacity: true);
+                else if (ex is HttpRequestException or System.Net.WebSockets.WebSocketException)
                     shell?.SetConnectionState(false);
                 ClearLinkPage();
                 ShowShellContent();

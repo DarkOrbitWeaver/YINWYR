@@ -38,7 +38,8 @@ internal static class AttachmentOpenFile
         catch (DecoderFallbackException) { return false; }
     }
 
-    internal static async Task<string> StageAsync(string folder, string mimeType, byte[] bytes, CancellationToken ct)
+    internal static async Task<string> StageAsync(string folder, string mimeType, byte[] bytes, CancellationToken ct,
+        Action<string>? revoke = null)
     {
         if (bytes.Length > AttachmentDraft.MaxFileBytes || !MatchesFormat(mimeType, bytes))
             throw new InvalidDataException("File contents do not match the open format.");
@@ -46,7 +47,7 @@ internal static class AttachmentOpenFile
         Directory.CreateDirectory(folder);
         if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("The attachment cache is a link.");
-        CleanupExpired(folder);
+        CleanupExpired(folder, revoke);
         if (Directory.EnumerateFiles(folder, Prefix + "*").Take(8).Count() == 8)
             throw new IOException("Too many open attachments.");
 
@@ -68,20 +69,20 @@ internal static class AttachmentOpenFile
         }
     }
 
-    internal static async Task ExpireAsync(string path)
+    internal static async Task ExpireAsync(string path, Action<string>? revoke = null)
     {
         await Task.Delay(Lifetime).ConfigureAwait(false);
-        Remove(path);
+        Remove(path, revoke);
     }
 
-    internal static void CleanupExpired(string folder)
+    internal static void CleanupExpired(string folder, Action<string>? revoke = null)
     {
         try
         {
             if (!Directory.Exists(folder) || (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return;
             DateTime cutoff = DateTime.UtcNow - Lifetime;
             foreach (string path in Directory.EnumerateFiles(folder, Prefix + "*"))
-                if (File.GetCreationTimeUtc(path) < cutoff) Remove(path);
+                if (File.GetCreationTimeUtc(path) < cutoff) Remove(path, revoke);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -89,8 +90,13 @@ internal static class AttachmentOpenFile
         }
     }
 
-    internal static void Remove(string path)
+    internal static void Remove(string path, Action<string>? revoke = null)
     {
+        try { revoke?.Invoke(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Couldn't revoke temporary attachment access.");
+        }
         try { File.Delete(path); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
