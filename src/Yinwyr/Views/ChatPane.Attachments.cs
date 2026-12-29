@@ -180,17 +180,22 @@ internal sealed partial class ChatPane
     private static string AudioAttachmentTitle(string name) =>
         System.IO.Path.GetFileNameWithoutExtension(name) is { Length: > 0 } title ? title : name;
 
-    private TextBlock AttachmentCaption(string caption) => new()
+    private TextBlock AttachmentCaption(string caption)
     {
-        Text = caption,
-        Foreground = PrimaryBrush,
-        FontSize = 13.5,
-        LineHeight = 18 * textScale,
-        TextWrapping = TextWrapping.Wrap,
-        MaxLines = 4,
-        TextTrimming = TextTrimming.CharacterEllipsis,
-        HorizontalAlignment = HorizontalAlignment.Left
-    };
+        var block = new TextBlock
+        {
+            Foreground = PrimaryBrush,
+            FontSize = MessageFontSize,
+            TextWrapping = TextWrapping.Wrap,
+            MaxLines = 4,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        block.Classes.Add("message-caption-text");
+        block.Tag = caption;
+        SetMessageText(block, caption);
+        return block;
+    }
 
     private Control AttachmentMessageBody(MessageEntry message, AttachmentInfo info,
         IReadOnlyList<MessageEntry>? album, Control? inlineFooter)
@@ -1928,7 +1933,8 @@ internal sealed partial class ChatPane
         {
             Text = initial,
             PlaceholderText = placeholder ?? "Add a caption",
-            FontSize = touch ? 14 : 13,
+            FontSize = MessageFontSize,
+            LineHeight = touch ? 22 : 21,
             MinHeight = touch ? 48 : 36,
             Padding = touch ? new Thickness(10, 8) : new Thickness(10, 6),
             Background = Brushes.Transparent,

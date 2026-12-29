@@ -670,7 +670,7 @@ internal sealed partial class ChatPane : UserControl
             TextWrapping = TextWrapping.Wrap,
             MinHeight = 26,
             MaxHeight = OperatingSystem.IsAndroid() ? 128 : 120,
-            FontSize = OperatingSystem.IsAndroid() ? 16 : 15,
+            FontSize = MessageFontSize,
             LineHeight = OperatingSystem.IsAndroid() ? 22 : 21,
             VerticalContentAlignment = VerticalAlignment.Center
         };
@@ -2320,11 +2320,13 @@ internal sealed partial class ChatPane : UserControl
         return stack;
     }
 
+    private static double MessageFontSize => OperatingSystem.IsAndroid() ? 16 : 15;
+
     private TextBlock CreateMessageText(string text, out SelectableTextBlock? selectable)
     {
         TextBlock body = OperatingSystem.IsAndroid() ? new TextBlock() : new SelectableTextBlock();
         selectable = body as SelectableTextBlock;
-        body.FontSize = OperatingSystem.IsAndroid() ? 16 : 15;
+        body.FontSize = MessageFontSize;
         body.Foreground = PrimaryBrush;
         body.TextWrapping = TextWrapping.Wrap;
         body.Classes.Add("message-body-text");
@@ -2339,7 +2341,7 @@ internal sealed partial class ChatPane : UserControl
         {
             foreach (var body in bubble.GetVisualDescendants().OfType<TextBlock>())
             {
-                if (body.Classes.Contains("message-body-text") && body.Tag is string text)
+                if ((body.Classes.Contains("message-body-text") || body.Classes.Contains("message-caption-text")) && body.Tag is string text)
                     SetMessageText(body, text);
             }
         }

@@ -412,7 +412,7 @@ internal sealed partial class ChatPane
         mediaLibraryPreviewButton.Click += (_, _) => StartMediaLibraryAction(MediaLibraryAction.Preview);
         mediaLibraryCaptionBox = new TextBox
         {
-            PlaceholderText = "Add a caption", MinHeight = 48, FontSize = 14,
+            PlaceholderText = "Add a caption", MinHeight = 48, FontSize = MessageFontSize,
             Padding = new Thickness(10, 8), BorderThickness = new Thickness(0),
             Background = Brushes.Transparent, IsEnabled = false,
             VerticalContentAlignment = VerticalAlignment.Center
