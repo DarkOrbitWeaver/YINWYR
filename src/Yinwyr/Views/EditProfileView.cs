@@ -629,15 +629,20 @@ internal sealed class EditProfileView : UserControl
     private async Task ChangePhotoAsync()
     {
         if (IsBusy || disposed) return;
+        busy = true;
+        SetEditingEnabled(false);
+        changePhotoBtn.Content = "Choosing…";
         errorNote.IsVisible = false;
+        byte[]? cropped = null;
         try
         {
             var picked = await pickPhotoAsync();
-            if (picked is null) return;
-            byte[] cropped = await cropPhotoAsync(picked.Value.Bytes) ?? [];
-            if (cropped.Length == 0) return;
+            if (picked is null || disposed) return;
+            cropped = await cropPhotoAsync(picked.Value.Bytes);
+            if (cropped is null || cropped.Length == 0 || disposed) return;
 
             using var decoded = AttachmentImageDecoder.DecodeThumbnail(cropped, CancellationToken.None, 256);
+            if (disposed) return;
             if (stagedAvatarBitmap is not null) AttachmentBitmap.ClearAndDispose(stagedAvatarBitmap);
             stagedAvatarBitmap = AttachmentBitmap.Create(decoded);
             if (stagedAvatarBytes is not null) CryptographicOperations.ZeroMemory(stagedAvatarBytes);
@@ -647,13 +652,26 @@ internal sealed class EditProfileView : UserControl
         }
         catch (LocalProfileException ex)
         {
+            if (disposed) return;
             errorNote.Text = ex.Message;
             errorNote.IsVisible = true;
         }
         catch (Exception)
         {
+            if (disposed) return;
             errorNote.Text = "Couldn't open that photo. Choose a JPEG, PNG or WebP image.";
             errorNote.IsVisible = true;
+        }
+        finally
+        {
+            if (cropped is not null && !ReferenceEquals(stagedAvatarBytes, cropped))
+                CryptographicOperations.ZeroMemory(cropped);
+            busy = false;
+            if (!disposed)
+            {
+                SetEditingEnabled(true);
+                RefreshAvatarPreview();
+            }
         }
     }
 

@@ -236,6 +236,7 @@ public sealed class PinLockView : UserControl
 
     internal void SetBusy(bool busy)
     {
+        unlockButton.Content = busy ? "Unlocking…" : "Unlock";
         input.SetEnabled(!busy && pinAvailable);
         unlockButton.IsEnabled = !busy && pinAvailable;
         usePasswordButton.IsEnabled = !busy;
