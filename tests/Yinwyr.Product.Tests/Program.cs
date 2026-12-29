@@ -1448,6 +1448,8 @@ internal static partial class Program
         var pickerTimer = Stopwatch.StartNew();
         picker.ShowAt(emojiButton);
         await SettleAsync(window);
+        Require(composer.SelectionStart == 6 && composer.SelectionEnd == 11,
+            "Opening the emoji picker restores the composer selection captured before focus moved.");
         pickerTimer.Stop();
         Require(MediaPicker.CatalogCount == 4495, "Entire pinned OpenMoji repertoire is indexed.");
         Console.WriteLine($"OpenMoji picker first open: {pickerTimer.ElapsedMilliseconds} ms including 100 ms fixture delay.");
@@ -1913,7 +1915,21 @@ internal static partial class Program
         Require(captionBox.Text == "\U0001F600" + (originalCaption ?? "") + "\U0001F600\U0001F600" && captionBox.CaretIndex == 2,
             $"A caption emoji lands at the caret. Caption was '{captionBox.Text}', caret {captionBox.CaretIndex}.");
         Require(captionPicker.IsOpen && captionBox.IsFocused, "A caption emoji leaves the picker open with the caption focused.");
+        // A thumbnail landing refreshes the tray; the caption editor for
+        // the same draft must stay mounted so focus and caret survive it.
+        captionBox.CaretIndex = 1;
+        captionBox.SelectionStart = captionBox.SelectionEnd = 1;
+        var keepAliveBitmap = new WriteableBitmap(new PixelSize(16, 16), new Vector(96, 96),
+            Avalonia.Platform.PixelFormat.Bgra8888, Avalonia.Platform.AlphaFormat.Premul);
+        if (!pane.SetFileThumbnail(attachmentChat.Id, selectedFiles[0].Id, keepAliveBitmap))
+            AttachmentBitmap.ClearAndDispose(keepAliveBitmap);
+        await SettleAsync(window);
+        var keptCaptionBox = pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b)?.StartsWith("Caption for ", StringComparison.Ordinal) == true);
+        Require(ReferenceEquals(keptCaptionBox, captionBox) && captionBox.IsFocused && captionBox.CaretIndex == 1,
+            "A tray refresh keeps the focused caption editor and its caret for the same draft.");
         captionBox.Text = originalCaption;
+        await SettleAsync(window);
         captionPicker.Hide();
         IReadOnlyList<AttachmentDraft>? sentFiles = null;
         bool separateText = false;
@@ -2085,6 +2101,8 @@ internal static partial class Program
         window.Width = 410;
         window.Height = 780;
         await SettleAsync(window);
+        for (int i = 0; i < 50 && !(shell.Compact && shell.ChatVisible && !shell.ListVisible); i++)
+            await Task.Delay(40);
         Require(shell.Compact && shell.ChatVisible && !shell.ListVisible, "Compact chat projection.");
         Require(shell.Draft == "A draft that stays with this chat.", "Resize must preserve draft.");
         var compactPane = shell.GetVisualDescendants().OfType<ChatPane>().Single();

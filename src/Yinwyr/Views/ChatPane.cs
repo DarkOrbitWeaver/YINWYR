@@ -95,6 +95,7 @@ internal sealed partial class ChatPane : UserControl
     private readonly Button attachButton;
     private readonly Button emojiButton;
     private string? emojiTarget;
+    private (int Start, int End)? emojiSelection;
     private MediaPicker? mediaPicker;
     private Border? pickerPrewarmHost;
     private bool chatStylesLoaded;
@@ -751,6 +752,7 @@ internal sealed partial class ChatPane : UserControl
         emojiFlyout.Opening += (_, _) =>
         {
             emojiTarget = current?.Id;
+            emojiSelection = CaptureTextSelection(composerBox);
             double width = Math.Clamp(Bounds.Width - 28, 280, 420);
             mediaPicker ??= CreateMediaPicker(width);
             mediaPicker.SetStickersAvailable(CanPickSticker());
@@ -758,8 +760,8 @@ internal sealed partial class ChatPane : UserControl
             emojiFlyout.Content = mediaPicker;
             mediaPicker.ShowNotice(null);
         };
-        emojiFlyout.Opened += (_, _) => FocusEmojiInput(composerBox);
-        emojiFlyout.Closed += (_, _) => emojiTarget = null;
+        emojiFlyout.Opened += (_, _) => FocusEmojiInput(composerBox, emojiSelection);
+        emojiFlyout.Closed += (_, _) => { emojiTarget = null; emojiSelection = null; };
         if (OperatingSystem.IsAndroid())
             emojiButton.Click += (_, _) => ToggleMobilePicker();
         else emojiButton.Flyout = emojiFlyout;
@@ -2791,14 +2793,23 @@ internal sealed partial class ChatPane : UserControl
         if (!OperatingSystem.IsAndroid()) FocusEmojiInput(composerBox);
     }
 
-    private static void FocusEmojiInput(TextBox editor)
+    private static (int Start, int End) CaptureTextSelection(TextBox editor)
+    {
+        string text = editor.Text ?? "";
+        int start = Math.Clamp(Math.Min(editor.SelectionStart, editor.SelectionEnd), 0, text.Length);
+        int end = Math.Clamp(Math.Max(editor.SelectionStart, editor.SelectionEnd), start, text.Length);
+        return (start, end);
+    }
+
+    private static void FocusEmojiInput(TextBox editor, (int Start, int End)? selection = null)
     {
         if (editor.IsFocused) return;
-        int caret = editor.CaretIndex;
-        int start = editor.SelectionStart;
-        int end = editor.SelectionEnd;
+        string text = editor.Text ?? "";
+        var (start, end) = selection ?? CaptureTextSelection(editor);
+        start = Math.Clamp(start, 0, text.Length);
+        end = Math.Clamp(end, start, text.Length);
         if (!editor.Focus()) return;
-        editor.CaretIndex = caret;
+        editor.CaretIndex = end;
         editor.SelectionStart = start;
         editor.SelectionEnd = end;
     }
@@ -3329,6 +3340,7 @@ internal sealed partial class ChatPane : UserControl
         if (emojiTarget is not null) { ClosePicker(); return; }
         if (current is null || workspaceBusy) return;
         emojiTarget = current.Id;
+        emojiSelection = CaptureTextSelection(composerBox);
         pickerInputPane = TopLevel.GetTopLevel(this)?.InputPane;
         double keyboardHeight = pickerInputPane?.State == InputPaneState.Open ? pickerInputPane.OccludedRect.Height : 0;
         mobilePickerHeight = keyboardHeight;
@@ -3497,6 +3509,7 @@ internal sealed partial class ChatPane : UserControl
     private void ClosePicker()
     {
         emojiTarget = null;
+        emojiSelection = null;
         keyboardHandoff?.Stop();
         keyboardHandoff = null;
         if (pickerInputPane is { } input) input.StateChanged -= OnPickerImeStateChanged;
@@ -3539,20 +3552,33 @@ internal sealed partial class ChatPane : UserControl
     {
         if (emojiTarget is null || current?.Id != emojiTarget || workspaceBusy || composerBox.IsReadOnly) return;
         string text = composerBox.Text ?? "";
-        int first = Math.Clamp(Math.Min(composerBox.SelectionStart, composerBox.SelectionEnd), 0, text.Length);
-        int last = Math.Clamp(Math.Max(composerBox.SelectionStart, composerBox.SelectionEnd), first, text.Length);
+        // A caret move while the composer is focused is deliberate and wins.
+        // When focus sits in the picker, the selection captured before the
+        // flyout opened is the range to insert at, restored before inserting
+        // so SelectedText replaces exactly that range.
+        var (first, last) = composerBox.IsFocused
+            ? CaptureTextSelection(composerBox)
+            : emojiSelection ?? CaptureTextSelection(composerBox);
+        first = Math.Clamp(first, 0, text.Length);
+        last = Math.Clamp(last, first, text.Length);
         string next = text[..first] + glyph + text[last..];
         if (Encoding.UTF8.GetByteCount(next) > MaxUtf8Bytes)
         {
             mediaPicker?.ShowNotice("Message limit reached.");
             return;
         }
+        if (!composerBox.IsFocused)
+        {
+            composerBox.SelectionStart = first;
+            composerBox.SelectionEnd = last;
+        }
         composerBox.SelectedText = glyph;
         mediaPicker?.RecordRecent(glyph);
         composerBox.CaretIndex = first + glyph.Length;
         composerBox.SelectionStart = composerBox.SelectionEnd = composerBox.CaretIndex;
+        emojiSelection = (composerBox.CaretIndex, composerBox.CaretIndex);
         mediaPicker?.ShowNotice(null);
-        if (!OperatingSystem.IsAndroid()) composerBox.Focus();
+        if (!OperatingSystem.IsAndroid()) FocusEmojiInput(composerBox, emojiSelection);
     }
 
     private void RequestSend()

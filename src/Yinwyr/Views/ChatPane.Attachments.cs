@@ -1921,8 +1921,18 @@ internal sealed partial class ChatPane
             desktopCaptionHost.Child = null;
             return;
         }
-        string placeholder = "Add a caption";
-        desktopCaptionHost.Child = CreateCaptionBox(chat, selected, placeholder: placeholder);
+        // Rebuilding the caption field on a tray refresh would drop the caret mid-edit.
+        // Keep the same editor for the same draft; its text follows pendingCaptions.
+        if (desktopCaptionHost.Child is { } existing
+            && existing.GetVisualDescendants().OfType<TextBox>().FirstOrDefault() is { } currentBox
+            && currentBox.Tag is Func<bool> currentCommit
+            && string.Equals(AutomationProperties.GetName(currentBox), $"Caption for {selected.Info.Name}", StringComparison.Ordinal))
+        {
+            _ = currentCommit;
+            desktopCaptionHost.IsVisible = true;
+            return;
+        }
+        desktopCaptionHost.Child = CreateCaptionBox(chat, selected, placeholder: "Add a caption");
         desktopCaptionHost.IsVisible = true;
     }
 
@@ -1980,6 +1990,7 @@ internal sealed partial class ChatPane
             return true;
         }
         Flyout? captionEmojiFlyout = null;
+        (int Start, int End)? captionEmojiSelection = null;
         Func<bool> commit = Commit;
         box.Tag = commit;
         box.LostFocus += (_, _) =>
@@ -2018,18 +2029,32 @@ internal sealed partial class ChatPane
             };
             captionEmojiFlyout.Opening += (_, _) =>
             {
+                captionEmojiSelection = CaptureTextSelection(box);
                 captionEmojiFlyout.Content = new MediaPicker(glyph =>
                 {
-                    int start = Math.Min(box.SelectionStart, box.SelectionEnd);
+                    string text = box.Text ?? "";
+                    var (first, last) = box.IsFocused
+                        ? CaptureTextSelection(box)
+                        : captionEmojiSelection ?? CaptureTextSelection(box);
+                    first = Math.Clamp(first, 0, text.Length);
+                    last = Math.Clamp(last, first, text.Length);
+                    if (!box.IsFocused)
+                    {
+                        box.SelectionStart = first;
+                        box.SelectionEnd = last;
+                    }
                     box.SelectedText = glyph;
-                    box.CaretIndex = start + glyph.Length;
+                    box.CaretIndex = first + glyph.Length;
+                    box.SelectionStart = box.SelectionEnd = box.CaretIndex;
+                    captionEmojiSelection = (box.CaretIndex, box.CaretIndex);
                     FocusEmojiInput(box);
                 }, 352);
             };
-            captionEmojiFlyout.Opened += (_, _) => FocusEmojiInput(box);
+            captionEmojiFlyout.Opened += (_, _) => FocusEmojiInput(box, captionEmojiSelection);
             captionEmojiFlyout.Closed += (_, _) =>
             {
                 captionEmojiFlyout.Content = null;
+                captionEmojiSelection = null;
                 if (!box.IsFocused && box.IsAttachedToVisualTree()) commit();
             };
             emoji.Flyout = captionEmojiFlyout;
