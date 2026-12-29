@@ -518,6 +518,9 @@ public sealed partial class AccountHost
         // Until the composer clears, another tap on Send carries the same draft revision.
         if(draftRevision>0 && sentDrafts.TryGetValue(chatId,out long alreadySent) && alreadySent==draftRevision) return true;
         if(draftRevision>0) sentDrafts[chatId]=draftRevision;
+        Task previousWrite = lastTextWrite;
+        var localWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lastTextWrite = localWrite.Task;
         Touch();
         long generation=fence.CurrentGeneration;
         bool Current()=>fence.IsStillValid(generation)&&ReferenceEquals(workspace,shell);
@@ -544,6 +547,9 @@ public sealed partial class AccountHost
         }
         try
         {
+            // Preserve send order without waiting for the previous message to reach the relay.
+            await previousWrite;
+            if (!Current()) return false;
             if(!await workspace.FlushDraftsAsync()) throw new IOException("Drafts could not be saved.");
             var conversation = await Task.Run(() => store.LoadConversation(chatId));
             if (!Current()) return false;
@@ -558,6 +564,7 @@ public sealed partial class AccountHost
             {
                 long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 await Task.Run(() => store.QueueLocalGroupTextMessage(chatId, body, replyId, now, draftRevision));
+                localWrite.TrySetResult();
                 if (Current())
                 {
                     ShowStored();
@@ -569,13 +576,17 @@ public sealed partial class AccountHost
             {
                 long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 await Task.Run(()=>store.AppendSavedText(chatId,body,replyId,now,draftRevision));
-                if(draftRevision>0) sentDrafts[chatId]=draftRevision;
+                localWrite.TrySetResult();
                 ShowStored();
                 if (Current()) KickOwnerSync();
                 return true;
             }
             var result=await owner.SendDirectTextAsync(peer!,body,replyId,default,chatId,draftRevision,
-                stored:()=>Avalonia.Threading.Dispatcher.UIThread.Post(ShowStored));
+                stored: () =>
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.Post(ShowStored);
+                    localWrite.TrySetResult();
+                });
             if(!Current())
             {
                 if(result.EventId.Length==0 && result.State is MessageDeliveryState.Failed) ForgetSentDraft(chatId,draftRevision);
@@ -603,7 +614,6 @@ public sealed partial class AccountHost
                 ForgetSentDraft(chatId,draftRevision);
                 return false;
             }
-            if(draftRevision>0 && result.EventId.Length>0) sentDrafts[chatId]=draftRevision;
             return result.EventId.Length>0;
         }
         catch(Exception ex) when(ex is CryptographicException or IOException or HttpRequestException or
@@ -622,6 +632,7 @@ public sealed partial class AccountHost
         }
         finally
         {
+            localWrite.TrySetResult();
             if(Current())
             {
                 ClearPending();

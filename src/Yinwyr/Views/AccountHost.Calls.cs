@@ -45,14 +45,25 @@ public sealed partial class AccountHost
     private void NotifyIncomingCall(AccountLifecycle owner, IncomingDirectCall call, string? caller)
     {
         if (notifications is null || shell is null) return;
+        if (IsContentPrivate || !shell.NotificationShowPreview || string.IsNullOrWhiteSpace(caller))
+        {
+            notifications.ShowCall("", null, shell.NotificationSoundEnabled, () => OpenFromNotification(owner, null));
+            if (shell.CallRingtoneEnabled) notifications.StartRinging(SoundCue.IncomingRing);
+            return;
+        }
         string callToken = CallIdToken(call);
         Action open = () => OpenFromNotification(owner, call.ChatId);
         Action answer = () =>
         {
+            if (IsContentPrivate || shell?.NotificationShowPreview != true) return;
             OpenFromNotification(owner, call.ChatId);
             HandleCallNotificationAction(CallNotificationActions.Accept, call.ChatId, callToken);
         };
-        Action decline = () => HandleCallNotificationAction(CallNotificationActions.Decline, call.ChatId, callToken);
+        Action decline = () =>
+        {
+            if (!IsContentPrivate && shell?.NotificationShowPreview == true)
+                HandleCallNotificationAction(CallNotificationActions.Decline, call.ChatId, callToken);
+        };
         notifications.ShowCall(call.ChatId, caller, shell.NotificationSoundEnabled, open, answer, decline, callToken);
         if (shell.CallRingtoneEnabled) notifications.StartRinging(SoundCue.IncomingRing);
     }

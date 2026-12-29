@@ -12,6 +12,14 @@ namespace Yinwyr.Views;
 
 public sealed partial class AccountHost
 {
+    private Task? attachmentOpenCleanup;
+
+    private void ScheduleAttachmentOpenCleanup()
+    {
+        if (attachmentOpenDirectory is not { } directory || attachmentOpenCleanup is { IsCompleted: false }) return;
+        attachmentOpenCleanup = Task.Run(() => AttachmentOpenFile.CleanupExpired(directory));
+    }
+
     // Runs beside the operation slot, so an upload in progress doesn't stop it.
     private async Task<string> DeleteUploadAsync(string chatId, string eventId, CancellationToken ct)
     {

@@ -96,7 +96,6 @@ public sealed partial class EncryptedVault
         }
     }
 
-    // Off by default: ordinary screenshots work until the user opts in.
     public void SetScreenProtection(bool enabled)
     {
         RunWriteTransaction((conn, tx) =>
@@ -285,6 +284,24 @@ public sealed partial class EncryptedVault
         cmd.CommandText = "SELECT pin_failures FROM local_privacy WHERE id=1;";
         object? value = cmd.ExecuteScalar();
         return value is null or DBNull ? 0 : Convert.ToInt32(value);
+    });
+
+    public (int Failures, string? Handle) ReadPinGate() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT pin_failures, CASE WHEN show_account_name_on_lock_screen = 1
+                THEN (SELECT handle FROM account_meta WHERE id = 1) END
+            FROM local_privacy
+            WHERE id = 1 AND lock_mode = $pin AND typeof(pin_hash) = 'blob' AND length(pin_hash) = $hash
+                AND typeof(pin_salt) = 'blob' AND length(pin_salt) = $salt AND pin_iterations >= 100000;
+            """;
+        cmd.Parameters.AddWithValue("$pin", (int)AppLockMode.Pin);
+        cmd.Parameters.AddWithValue("$hash", PinHashLength);
+        cmd.Parameters.AddWithValue("$salt", PinSaltLength);
+        using var row = cmd.ExecuteReader();
+        if (!row.Read()) throw new InvalidDataException("PIN lock data is unavailable.");
+        return (row.GetInt32(0), row.IsDBNull(1) ? null : row.GetString(1));
     });
 
     public void ResetPinFailures() => RunWriteTransaction((conn, tx) =>

@@ -14,6 +14,7 @@ public sealed class PinLockView : UserControl
 {
     private readonly PasswordInput input;
     private readonly TextBlock error;
+    private readonly TextBlock subtitle;
     private readonly Button unlockButton;
     private readonly Button usePasswordButton;
     private readonly Button eraseButton;
@@ -21,6 +22,7 @@ public sealed class PinLockView : UserControl
     private readonly StackPanel confirmErasePanel;
     private readonly Button cancelEraseButton;
     private readonly Button confirmEraseButton;
+    private bool pinAvailable = true;
 
     public event Action<string>? UnlockRequested;
     public event Action? UsePasswordRequested;
@@ -63,7 +65,7 @@ public sealed class PinLockView : UserControl
         }
         AutomationProperties.SetName(wordmark, "YINWYR");
 
-        var subtitle = new TextBlock
+        subtitle = new TextBlock
         {
             Text = message ?? "",
             IsVisible = !string.IsNullOrWhiteSpace(message),
@@ -219,10 +221,23 @@ public sealed class PinLockView : UserControl
 
     internal void FocusPrimary() => input.FocusInput();
 
+    internal void SetMessage(string? message)
+    {
+        subtitle.Text = message;
+        subtitle.IsVisible = !string.IsNullOrWhiteSpace(message);
+    }
+
+    internal void DisablePin(string message)
+    {
+        pinAvailable = false;
+        ShowError(message);
+        usePasswordButton.Focus();
+    }
+
     internal void SetBusy(bool busy)
     {
-        input.SetEnabled(!busy);
-        unlockButton.IsEnabled = !busy;
+        input.SetEnabled(!busy && pinAvailable);
+        unlockButton.IsEnabled = !busy && pinAvailable;
         usePasswordButton.IsEnabled = !busy;
         eraseButton.IsEnabled = !busy;
     }
@@ -259,6 +274,7 @@ public sealed class PinLockView : UserControl
 
     private void Submit()
     {
+        if (!unlockButton.IsEnabled) return;
         string code = input.Text;
         if (code.Length == 0)
         {

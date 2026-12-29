@@ -107,6 +107,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private long videoDragLastAt;
     private double videoDragLastX, videoDragVelocity;
     private CancellationTokenSource? prefetchCancellation;
+    private const long MaxPrefetchedPixels = 4 * 1024 * 1024;
 
     internal event Action<int>? DownloadRequested;
     internal event Action? DownloadAllRequested;
@@ -1006,17 +1007,27 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             AttachmentBitmap.ClearAndDispose(preloaded[key]);
             preloaded.Remove(key);
         }
-        foreach (int target in new[] { index - 1, index + 1 })
+        TrackFrame(PrefetchNeighborsAsync(index, cancellation.Token));
+    }
+
+    private async Task PrefetchNeighborsAsync(int current, CancellationToken token)
+    {
+        foreach (int target in new[] { current - 1, current + 1 })
         {
+            if (token.IsCancellationRequested || disposed) return;
             if (target < 0 || target >= items.Count || preloaded.ContainsKey(target))
                 continue;
             if (items[target].Kind == AttachmentKind.Video)
             {
-                if (thumbnailLoader is not null) TrackFrame(PrefetchPosterAsync(target, cancellation.Token));
+                if (thumbnailLoader is not null) await PrefetchPosterAsync(target, token);
             }
-            else TrackFrame(PrefetchAsync(target, cancellation.Token));
+            else await PrefetchAsync(target, token);
         }
     }
+
+    private bool CanKeepPrefetchedFrame(int width, int height) =>
+        (long)width * height + preloaded.Values.Sum(bitmap => (long)bitmap.PixelSize.Width * bitmap.PixelSize.Height)
+        <= MaxPrefetchedPixels;
 
     private async Task PrefetchPosterAsync(int target, CancellationToken token)
     {
@@ -1025,7 +1036,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         {
             var next = await thumbnailLoader(target, token);
             if (next is null) return;
-            if (token.IsCancellationRequested || disposed || preloaded.ContainsKey(target))
+            if (token.IsCancellationRequested || disposed || preloaded.ContainsKey(target) ||
+                !CanKeepPrefetchedFrame(next.PixelSize.Width, next.PixelSize.Height))
             {
                 AttachmentBitmap.ClearAndDispose(next);
                 return;
@@ -1046,7 +1058,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         try
         {
             using var decoded = await cachedFrameLoader(target, token);
-            if (decoded is null || token.IsCancellationRequested || disposed || preloaded.ContainsKey(target)) return;
+            if (decoded is null || token.IsCancellationRequested || disposed || preloaded.ContainsKey(target) ||
+                !CanKeepPrefetchedFrame(decoded.Width, decoded.Height)) return;
             preloaded[target] = AttachmentBitmap.Create(decoded);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

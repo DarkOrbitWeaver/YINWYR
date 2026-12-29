@@ -39,7 +39,7 @@ internal sealed class SettingsPane : UserControl
     private string theme = UiTheme.Obsidian;
     private bool notificationEnabled = true;
     private bool notificationSound = true;
-    private bool notificationShowPreview = true;
+    private bool notificationShowPreview;
     private bool desktopTrayAvailable;
     private bool keepInTrayOnClose = true;
     private bool startWithWindows;
@@ -320,7 +320,7 @@ internal sealed class SettingsPane : UserControl
         storageUsage = null;
         notificationEnabled = notificationSound = notificationsAvailable = false;
         callRingtoneEnabled = callCuesEnabled = true;
-        notificationShowPreview = true;
+        notificationShowPreview = false;
         notificationPermissionRequired = false;
         notificationPermissionGranted = true;
         privacy = new(AppLockMode.Normal, false);
@@ -425,17 +425,6 @@ internal sealed class SettingsPane : UserControl
             shownAvatar = localAvatarBitmap;
         }
 
-        Control avatarContent = shownAvatar is { } avatarBitmap
-            ? new Image { Source = avatarBitmap, Stretch = Stretch.UniformToFill }
-            : new TextBlock
-            {
-                Text = hideProfileDetails ? "@" : initials,
-                FontSize = hideProfileDetails ? 32 : 34,
-                FontWeight = FontWeight.SemiBold,
-                Foreground = AvatarVisual.Foreground(identity),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            };
         var avatarCircle = new Border
         {
             Width = 88,
@@ -443,39 +432,8 @@ internal sealed class SettingsPane : UserControl
             CornerRadius = new CornerRadius(44),
             Background = AvatarVisual.Background(identity),
             ClipToBounds = true,
-            Child = avatarContent
+            Child = shownAvatar is null ? null : new Image { Source = shownAvatar, Stretch = Stretch.UniformToFill }
         };
-        var penBadge = new Border
-        {
-            Width = 28,
-            Height = 28,
-            CornerRadius = new CornerRadius(14),
-            Background = PrimaryBrush,
-            BorderBrush = CanvasBrush,
-            BorderThickness = new Thickness(2.5),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Child = Icons.Stroke(Icons.Edit, 13.5, CanvasBrush, 2.1)
-        };
-        var avatarGrid = new Grid
-        {
-            Width = 92,
-            Height = 92,
-            Children = { avatarCircle, penBadge }
-        };
-        var avatarTrigger = new Button
-        {
-            Content = avatarGrid,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            Cursor = new Cursor(StandardCursorType.Hand),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            VerticalContentAlignment = VerticalAlignment.Center
-        };
-        AutomationProperties.SetName(avatarTrigger, $"{shownTitle} avatar");
-        avatarTrigger.Click += (_, _) => EditProfileRequested?.Invoke();
 
         var identityStack = new StackPanel
         {
@@ -507,8 +465,20 @@ internal sealed class SettingsPane : UserControl
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*"),
             ColumnSpacing = 18,
-            Children = { avatarTrigger, identityStack }
+            Children = { avatarCircle, identityStack }
         };
+        if (shownAvatar is null)
+        {
+            heroRow.Children.Add(new TextBlock
+            {
+                Text = hideProfileDetails ? "@" : initials,
+                FontSize = hideProfileDetails ? 32 : 34,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = AvatarVisual.Foreground(identity),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
         Grid.SetColumn(identityStack, 1);
 
         var editProfileBtn = IconActionButton("Edit profile", Icons.Edit, () => EditProfileRequested?.Invoke(), compactPill: true);
@@ -642,7 +612,7 @@ internal sealed class SettingsPane : UserControl
             bool on = pinToggle.IsChecked == true;
             if (on != pinOn) LockModeRequested?.Invoke(on ? AppLockMode.Pin : AppLockMode.Normal);
         };
-        body.Children.Add(SettingRow("PIN lock", pinToggle));
+        body.Children.Add(SettingRow("PIN lock", pinToggle, "Hides chats in the app. The device protects the vault key."));
         if (pinOn)
         {
             var pinActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -859,6 +829,7 @@ internal sealed class SettingsPane : UserControl
                 Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap
             });
             var status = d.PendingRemoval ? "Removal pending" :
+                d.AwaitingOwnerAdmission ? "This device · Linking incomplete" :
                 d.IsCurrentDevice ? (d.IsApprovingDevice ? "This device · Approving device" : "This device") :
                 d.IsApprovingDevice ? "Approving device" : "Linked";
             details.Children.Add(Note(status));
@@ -910,7 +881,7 @@ internal sealed class SettingsPane : UserControl
             list.Children.Add(IconActionButton("Link a device", Icons.QrCode, () => LinkDeviceRequested?.Invoke()));
         }
         if (AccountAvailability.CanLinkDevices && serviceAuthenticated &&
-            snapshot.Devices.Any(d => d.IsCurrentDevice && !d.IsApprovingDevice))
+            snapshot.Devices.Any(d => d.IsCurrentDevice && d.AwaitingOwnerAdmission && !d.PendingRemoval))
         {
             list.Children.Add(IconActionButton("Finish linking this device", Icons.Devices, () => JoinOwnerGroupRequested?.Invoke()));
         }
@@ -956,9 +927,9 @@ internal sealed class SettingsPane : UserControl
         {
             IsChecked = notificationShowPreview, OnContent = "", OffContent = ""
         };
-        AutomationProperties.SetName(previews, "Message previews");
+        AutomationProperties.SetName(previews, "Notification previews");
         var soundRow = SettingRow("Message sounds", sound);
-        var previewsRow = SettingRow("Message previews", previews);
+        var previewsRow = SettingRow("Notification previews", previews, "Show names and message text while unlocked.");
         soundRow.IsVisible = notificationEnabled;
         previewsRow.IsVisible = notificationEnabled;
         enable.IsCheckedChanged += (_, _) =>
@@ -983,6 +954,8 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(SettingRow("Notifications", enable));
         body.Children.Add(soundRow);
         body.Children.Add(previewsRow);
+        if (OperatingSystem.IsAndroid() && notificationEnabled && notificationPermissionGranted)
+            body.Children.Add(Note("After restarting your phone, open YINWYR to resume delivery."));
         if (OperatingSystem.IsAndroid() && notificationPermissionRequired && !notificationPermissionGranted)
         {
             body.Children.Add(Note("Blocked in Android settings."));
@@ -1216,113 +1189,19 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(new TextBlock { Text = "YINWYR", FontSize = 23, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
         string? appVersion = (System.Reflection.Assembly.GetEntryAssembly() ?? typeof(SettingsPane).Assembly).GetName().Version?.ToString(3);
         body.Children.Add(Note($"Version {appVersion ?? "0.1.0"}"));
-        body.Children.Add(Note("Encrypted messaging. Relay sees IP and timing."));
+        body.Children.Add(Note("Beta. Messaging security is awaiting independent review."));
+        body.Children.Add(Note("The service can see IP addresses, activity times and some account, device and call relationships."));
 
         body.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 6, 0, 4) });
         body.Children.Add(new TextBlock { Text = "Updates", FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
-        body.Children.Add(Note("Manual only, from GitHub. No background checks or update notifications."));
+        body.Children.Add(Note("Install updates manually from GitHub. Verify the publisher signature when available."));
 
         var updateStatus = Note("");
         updateStatus.IsVisible = false;
 
-        var acknowledge = new CheckBox
-        {
-            Content = new TextBlock
-            {
-                Text = "I understand this can compromise my safety",
-                FontSize = 13.5,
-                Foreground = PrimaryBrush,
-                TextWrapping = TextWrapping.Wrap
-            },
-            MinHeight = OperatingSystem.IsAndroid() ? 48 : 32
-        };
-        AutomationProperties.SetName(acknowledge, "I understand this can compromise my safety");
-
-        var continueButton = new Button
-        {
-            Content = "Continue",
-            IsEnabled = false,
-            MinHeight = OperatingSystem.IsAndroid() ? 48 : 40,
-            MinWidth = OperatingSystem.IsAndroid() ? 0 : 120,
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        continueButton.Classes.Add("primary");
-        AutomationProperties.SetName(continueButton, "Continue to GitHub releases");
-
-        var cancelButton = new Button
-        {
-            Content = "Cancel",
-            MinHeight = OperatingSystem.IsAndroid() ? 48 : 40,
-            MinWidth = OperatingSystem.IsAndroid() ? 0 : 100,
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        cancelButton.Classes.Add("secondary");
-        AutomationProperties.SetName(cancelButton, "Cancel update check");
-
-        acknowledge.IsCheckedChanged += (_, _) =>
-        {
-            continueButton.IsEnabled = acknowledge.IsChecked == true;
-        };
-
-        var gateActions = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,*"),
-            ColumnSpacing = 10,
-            Children = { cancelButton }
-        };
-        Grid.SetColumn(continueButton, 1);
-        gateActions.Children.Add(continueButton);
-
-        var warningGate = new Border
-        {
-            IsVisible = false,
-            Background = RaisedBrush,
-            BorderBrush = StrokeBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(14),
-            Child = new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = "Updates are dangerous if the endpoint is compromised.",
-                        FontSize = 14,
-                        FontWeight = FontWeight.SemiBold,
-                        Foreground = PrimaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    },
-                    Note("Verify the publisher signature before installing."),
-                    acknowledge,
-                    gateActions
-                }
-            }
-        };
-
-        var checkButton = ActionButton("Check for updates", () =>
+        var releasesButton = ActionButton("Open GitHub releases", async () =>
         {
             updateStatus.IsVisible = false;
-            acknowledge.IsChecked = false;
-            continueButton.IsEnabled = false;
-            warningGate.IsVisible = true;
-        });
-
-        cancelButton.Click += (_, _) =>
-        {
-            acknowledge.IsChecked = false;
-            continueButton.IsEnabled = false;
-            warningGate.IsVisible = false;
-            updateStatus.IsVisible = false;
-        };
-
-        continueButton.Click += async (_, _) =>
-        {
-            if (acknowledge.IsChecked != true) return;
-            acknowledge.IsChecked = false;
-            continueButton.IsEnabled = false;
-            warningGate.IsVisible = false;
 
             bool opened = false;
             try
@@ -1341,10 +1220,9 @@ internal sealed class SettingsPane : UserControl
                 updateStatus.Text = "Couldn't open your browser. Visit github.com/DarkOrbitWeaver/YINWYR/releases.";
                 updateStatus.IsVisible = true;
             }
-        };
+        });
 
-        body.Children.Add(checkButton);
-        body.Children.Add(warningGate);
+        body.Children.Add(releasesButton);
         body.Children.Add(updateStatus);
 
         if (!OperatingSystem.IsAndroid())

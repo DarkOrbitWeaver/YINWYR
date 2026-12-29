@@ -90,6 +90,7 @@ public sealed partial class AccountHost : UserControl
     private int pendingRetryDelayMs = 1500;
     // The last draft revision sent per chat, so a second tap on Send before the composer clears does not queue twice.
     private readonly Dictionary<string, long> sentDrafts = new(StringComparer.Ordinal);
+    private Task lastTextWrite = Task.CompletedTask;
     private Action? clearPrompt;
     private EncryptedVault? vault;
     private AccountLifecycle? lifecycle;
@@ -161,8 +162,7 @@ public sealed partial class AccountHost : UserControl
         this.androidGallerySave = androidGallerySave;
         this.attachmentOpenDirectory = attachmentOpenDirectory;
         this.openAttachmentFile = openAttachmentFile;
-        if (attachmentOpenDirectory is not null)
-            _ = Task.Run(() => AttachmentOpenFile.CleanupExpired(attachmentOpenDirectory));
+        ScheduleAttachmentOpenCleanup();
         this.verifyDevice = verifyDevice;
         this.mediaLibrary = mediaLibrary;
         this.videoPlaybackHost = videoPlaybackHost;
@@ -1281,7 +1281,16 @@ public sealed partial class AccountHost : UserControl
         shell.LocalProfileAvatarRemoveRequested += RequestLocalProfileAvatarRemoval;
         shell.FindableRequested += RequestFindable;
         shell.DownloadVerificationRequested += RequestDownloadVerification;
-        shell.NotificationSettingsChanged += UpdateBackgroundDeliveryState;
+        shell.NotificationSettingsChanged += () =>
+        {
+            if (shell is { } current && (!current.NotificationsEnabled || !current.NotificationShowPreview))
+            {
+                notifications?.ClearAll();
+                if (current.NotificationsEnabled && (isForeground?.Invoke() == false || IsContentPrivate))
+                    RefreshIncomingCallNotificationForBackground();
+            }
+            UpdateBackgroundDeliveryState();
+        };
         if (readDesktopBehavior is not null)
         {
             var desktopBehavior = readDesktopBehavior();
@@ -1604,10 +1613,11 @@ public sealed partial class AccountHost : UserControl
         if (workspace.NotificationsEnabled && notifications is not null && result.Received.Count > 0)
         {
             bool sound = workspace.NotificationSoundEnabled;
-            if (IsContentPrivate)
+            bool privateSurface = IsContentPrivate;
+            if (privateSurface || !workspace.NotificationShowPreview)
             {
-                // A locked, backgrounded or otherwise private surface never shows who wrote or how many messages arrived.
-                if (result.Received.Any(chat => chat.Count > 0 && !chat.IsMuted))
+                if (result.Received.Any(chat => chat.Count > 0 && !chat.IsMuted &&
+                    (privateSurface || !focused || workspace.CurrentRoute != AppRoute.Messages || selected != chat.ChatId)))
                     notifications.ShowMessage("", null, 0, null, sound, () => OpenFromNotification(owner, null));
             }
             else
@@ -1618,14 +1628,14 @@ public sealed partial class AccountHost : UserControl
                     if (focused && workspace.CurrentRoute == AppRoute.Messages && selected == chat.ChatId) continue;
                     string chatId = chat.ChatId;
                     string? peerId = workspace.ConversationPeerAccountId(chatId);
-                    string? preview = workspace.NotificationShowPreview ? chat.Preview : null;
                     Action<string>? reply = peerId is null ? null : text =>
                     {
                         // A reply action from a previous lock, background state or account must not send.
-                        if (IsContentPrivate || !ReferenceEquals(lifecycle, owner)) return;
+                        if (IsContentPrivate || !workspace.NotificationsEnabled || !workspace.NotificationShowPreview ||
+                            !ReferenceEquals(lifecycle, owner)) return;
                         RequestSendText(peerId, chatId, text, null, 0);
                     };
-                    notifications.ShowMessage(chatId, workspace.ConversationDisplayName(chatId), chat.Count, preview, sound,
+                    notifications.ShowMessage(chatId, workspace.ConversationDisplayName(chatId), chat.Count, chat.Preview, sound,
                         () => OpenFromNotification(owner, chatId), reply);
                     sound = false;
                 }
@@ -1959,6 +1969,7 @@ public sealed partial class AccountHost : UserControl
         pendingChatAfterUnlock = null;
         lockMode = AppLockMode.Normal;
         sentDrafts.Clear();
+        lastTextWrite = Task.CompletedTask;
         if (sessionExpiry is not null) await sessionExpiry;
         sessionExpiry = null;
         var closingSyncCancellation = inboxSyncCancellation;

@@ -154,7 +154,9 @@ public sealed class MessageHistoryTests
             string path = Path.Combine(directory.FullName, "vault.db");
             using (var vault = EncryptedVault.OpenOrCreate(path, key))
             {
-                Assert.Equal(new PrivacyPreferences(AppLockMode.Normal, false), vault.ReadPrivacyPreferences());
+                Assert.Equal(new PrivacyPreferences(AppLockMode.Normal, false, ProtectScreenContent: true),
+                    vault.ReadPrivacyPreferences());
+                vault.SetScreenProtection(false);
                 Assert.Throws<ArgumentException>(() => vault.SetPinLock("12345"));
                 Assert.Throws<ArgumentException>(() => vault.SetPinLock("123456"));
                 Assert.Throws<ArgumentException>(() => vault.SetPinLock("777777"));
@@ -221,7 +223,7 @@ public sealed class MessageHistoryTests
             string path = Path.Combine(directory.FullName, "vault.db");
             using (var vault = EncryptedVault.OpenOrCreate(path, key))
             {
-                Assert.Equal(new NotificationPreferences(true, true, true), vault.ReadNotificationPreferences());
+                Assert.Equal(new NotificationPreferences(true, true, false), vault.ReadNotificationPreferences());
                 vault.SaveNotificationPreferences(new NotificationPreferences(false, false, true));
                 Assert.Equal(new NotificationPreferences(false, false, true), vault.ReadNotificationPreferences());
                 vault.SaveNotificationPreferences(new NotificationPreferences(true, false, false));

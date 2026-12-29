@@ -14,6 +14,7 @@ public sealed partial class AccountHost
     private bool platformContentHidden;
     private bool privacySurfacesHidden;
     private bool privacySurfacesSynced;
+    private readonly SemaphoreSlim pinCheck = new(1, 1);
 
     // platformContentHidden reflects the OS/keyguard/session lock only. Ordinary
     // backgrounding stays usable in Normal mode; PIN mode locks through pinLocked.
@@ -55,6 +56,7 @@ public sealed partial class AccountHost
 
     public void RefreshPlatformState()
     {
+        ScheduleAttachmentOpenCleanup();
         // OS/keyguard lock is owned by HandleSystemLock/HandleSystemUnlock; this
         // foreground refresh must not clear lock state unconditionally.
         if (!platformContentHidden && !pinLocked && ReferenceEquals(Content, shell) &&
@@ -151,6 +153,7 @@ public sealed partial class AccountHost
     }
 
     private int sensitiveSurfaceDepth;
+    private bool screenProtectionPreference;
     private const string ScreenProtectionUnavailable = "Screen protection is unavailable. Try again.";
     private sealed class ScreenProtectionException() : IOException(ScreenProtectionUnavailable);
 
@@ -174,21 +177,12 @@ public sealed partial class AccountHost
             Interlocked.Exchange(ref sensitiveSurfaceDepth, 0);
             return;
         }
-        applyScreenProtection?.Invoke(ScreenProtectionEnabledForCurrentState());
-    }
-
-    private bool ScreenProtectionEnabledForCurrentState()
-    {
-        if (shell?.ProtectScreenContent == true) return true;
-        try { return vault?.ReadPrivacyPreferences().ProtectScreenContent == true; }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-        {
-            return true;
-        }
+        ApplyScreenProtectionPreference(screenProtectionPreference);
     }
 
     private bool ApplyScreenProtectionPreference(bool enabled)
     {
+        screenProtectionPreference = enabled;
         bool requested = enabled || Volatile.Read(ref sensitiveSurfaceDepth) > 0;
         notifications?.SetScreenProtected(requested);
         if (applyScreenProtection is null) return true;
@@ -208,7 +202,7 @@ public sealed partial class AccountHost
     private void RequestScreenProtection(bool enabled)
     {
         if (!CanUseWorkspace() || vault is null || shell is null) return;
-        bool previous = vault.ReadPrivacyPreferences().ProtectScreenContent;
+        bool previous = screenProtectionPreference;
         try
         {
             vault.SetScreenProtection(enabled);
@@ -280,6 +274,7 @@ public sealed partial class AccountHost
     {
         if (pinLocked || shell is null || vault is null || lockMode != AppLockMode.Pin) return;
         pinLocked = true;
+        Content = new Border { Background = Palette.Canvas };
         SuspendGroupTyping();
         EndPromptsForLock();
         shell.CancelWallpaperPicker();
@@ -297,32 +292,46 @@ public sealed partial class AccountHost
 
     private void ShowPinGate(string? message, bool cancelOperation)
     {
-        if (!pinLocked || shell is null || vault is null || lockMode != AppLockMode.Pin) return;
-        if (!vault.ReadPrivacyPreferences().HasPin)
-        {
-            _ = LockAsync();
-            return;
-        }
-        if (vault.ReadPinFailures() >= LocalCodePolicy.MaxFailuresBeforeCancel)
-        {
-            _ = SignOutFromPinGateAsync(erase: true);
-            return;
-        }
-        if (cancelOperation) operationCancellation?.Cancel();
-        bool showAccountName = vault.ReadPrivacyPreferences().ShowAccountNameOnLockScreen;
-        string? lockMessage = message;
-        if (showAccountName && !string.IsNullOrWhiteSpace(vault.ReadAccountHandle()))
-            lockMessage = string.IsNullOrWhiteSpace(lockMessage) ? $"@{vault.ReadAccountHandle()}" : $"@{vault.ReadAccountHandle()} · {lockMessage}";
-        var view = new PinLockView(lockMessage, shell.TextScale);
+        if (!pinLocked || shell is null || vault is not { } activeVault || lockMode != AppLockMode.Pin) return;
+        var view = new PinLockView(message, shell.TextScale);
+        view.SetBusy(true);
         view.UnlockRequested += code => _ = TryUnlockPinAsync(view, code);
         view.UsePasswordRequested += UsePasswordFromPinGate;
         view.EraseDeviceRequested += RequestLockedEraseAndRevoke;
         pinLockView = view;
         Content = view;
         ApplyPrivacySurfaces(clearExisting: true);
+        if (cancelOperation) operationCancellation?.Cancel();
         UpdateBackgroundDeliveryState();
+        _ = LoadPinGateAsync(view, activeVault, message);
+    }
+
+    private async Task LoadPinGateAsync(PinLockView view, EncryptedVault activeVault, string? message)
+    {
+        (int Failures, string? Handle) gate;
+        await pinCheck.WaitAsync();
+        try { gate = await Task.Run(activeVault.ReadPinGate); }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
+        {
+            if (IsCurrentPinGate(view, activeVault)) view.DisablePin("Couldn't check your PIN. Use your password.");
+            return;
+        }
+        finally { pinCheck.Release(); }
+        if (!IsCurrentPinGate(view, activeVault)) return;
+        if (gate.Failures >= LocalCodePolicy.MaxFailuresBeforeCancel)
+        {
+            await SignOutFromPinGateAsync(erase: true);
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(gate.Handle))
+            view.SetMessage(string.IsNullOrWhiteSpace(message) ? $"@{gate.Handle}" : $"@{gate.Handle} · {message}");
+        view.SetBusy(false);
         FocusEntryPage(view.FocusPrimary);
     }
+
+    private bool IsCurrentPinGate(PinLockView view, EncryptedVault activeVault) =>
+        !stopped && !stopping && locking is null && pinLocked &&
+        ReferenceEquals(pinLockView, view) && ReferenceEquals(vault, activeVault) && ReferenceEquals(Content, view);
 
     // Android blanks the window in OnStop and builds the PIN gate again after the window is visible.
     public void RestorePinGate()
@@ -333,53 +342,34 @@ public sealed partial class AccountHost
 
     private async Task TryUnlockPinAsync(PinLockView view, string code)
     {
-        if (!pinLocked || !ReferenceEquals(pinLockView, view) || vault is not { } activeVault) return;
+        if (vault is not { } activeVault || !IsCurrentPinGate(view, activeVault)) return;
 #if YINWYR_PERFORMANCE_TRACE
         long started = Yinwyr.Core.PerformanceTrace.Timestamp();
 #endif
-        // Count the attempt before checking, so killing the app mid-check cannot skip it. A correct
-        // PIN resets the counter below. Without a count there is no check, or guesses would be free.
-        int failures;
-        try { failures = await Task.Run(activeVault.AddPinFailure); }
-        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
-        {
-            if (pinLocked && ReferenceEquals(pinLockView, view)) view.ShowError("Couldn't check your PIN. Try again.");
-            return;
-        }
-        if (!pinLocked || !ReferenceEquals(pinLockView, view) || !ReferenceEquals(vault, activeVault)) return;
-        if (failures > LocalCodePolicy.MaxFailuresBeforeCancel)
-        {
-            // Cap was already exhausted (e.g. process killed before erase completed); finish erase now.
-            await SignOutFromPinGateAsync(erase: true);
-            return;
-        }
-        bool valid;
+        (int Failures, bool Valid) attempt;
+        await pinCheck.WaitAsync();
         try
         {
-            valid = await Task.Run(() => activeVault.VerifyPin(code));
-        }
-        catch (ObjectDisposedException)
-        {
-            return;
+            if (!IsCurrentPinGate(view, activeVault)) return;
+            attempt = await Task.Run(() =>
+            {
+                // Persist the attempt first so a restart cannot skip it.
+                int failures = activeVault.AddPinFailure();
+                bool valid = failures <= LocalCodePolicy.MaxFailuresBeforeCancel && activeVault.VerifyPin(code);
+                if (valid) activeVault.ResetPinFailures();
+                return (failures, valid);
+            });
         }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
         {
-            // An unreadable vault must not grant free retries, so this keeps its counted attempt.
-            if (pinLocked && ReferenceEquals(pinLockView, view))
-            {
-                int attemptsLeft = LocalCodePolicy.MaxFailuresBeforeCancel - failures;
-                if (attemptsLeft > 0)
-                    view.ShowError($"Couldn't check your PIN. {attemptsLeft} {(attemptsLeft == 1 ? "attempt" : "attempts")} left.");
-                else
-                    await SignOutFromPinGateAsync(erase: true);
-            }
+            if (IsCurrentPinGate(view, activeVault)) view.DisablePin("Couldn't check your PIN. Use your password.");
             return;
         }
-        if (!pinLocked || !ReferenceEquals(pinLockView, view) || !ReferenceEquals(vault, activeVault)) return;
+        finally { pinCheck.Release(); }
+        if (!IsCurrentPinGate(view, activeVault)) return;
 
-        if (valid)
+        if (attempt.Valid)
         {
-            activeVault.ResetPinFailures();
             pinLocked = false;
             pinLockView = null;
             ShowShellContent();
@@ -397,7 +387,7 @@ public sealed partial class AccountHost
             return;
         }
 
-        int remaining = LocalCodePolicy.MaxFailuresBeforeCancel - failures;
+        int remaining = LocalCodePolicy.MaxFailuresBeforeCancel - attempt.Failures;
         if (remaining > 0)
         {
             view.ShowError($"Wrong PIN. {remaining} {(remaining == 1 ? "attempt" : "attempts")} left before this device is erased.");

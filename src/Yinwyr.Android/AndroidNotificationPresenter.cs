@@ -22,6 +22,9 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     internal const int MediaNotificationId = 1704;
     internal const string ChatExtra = "yinwyr.chat_id";
     internal const string CallTokenExtra = "yinwyr.call_id";
+    internal const string OpenChatAction = "yinwyr.open.chat";
+    private const string LaunchTokenExtra = "yinwyr.notification_launch";
+    private static readonly string LaunchToken = Guid.NewGuid().ToString("N");
     internal const string ReplyAction = "yinwyr.reply";
     internal const string ReplyTextKey = "yinwyr.reply.text";
     internal const int ConnectionNotificationId = 1701;
@@ -401,6 +404,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         intent.SetAction(action);
         if (!string.IsNullOrWhiteSpace(chatId)) intent.PutExtra(ChatExtra, chatId);
         if (!string.IsNullOrWhiteSpace(callToken)) intent.PutExtra(CallTokenExtra, callToken);
+        if (openApp) MarkNotificationLaunch(intent);
         PendingIntentFlags flags = PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable;
         return openApp
             ? PendingIntent.GetActivity(context, requestCode, intent, flags)!
@@ -418,12 +422,30 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     internal static PendingIntent CreateOpenAppIntent(Context context, string? chatId)
     {
         var intent = new Intent(context, typeof(MainActivity));
-        intent.SetAction(chatId is null ? "yinwyr.open" : "yinwyr.open.chat");
-        if (!string.IsNullOrWhiteSpace(chatId)) intent.PutExtra(ChatExtra, chatId);
+        intent.SetAction(chatId is null ? "yinwyr.open" : OpenChatAction);
+        if (!string.IsNullOrWhiteSpace(chatId))
+        {
+            intent.PutExtra(ChatExtra, chatId);
+            MarkNotificationLaunch(intent);
+        }
         intent.SetFlags(ActivityFlags.SingleTop);
         int requestCode = chatId is null ? GenericNotificationId : MessageNotificationId(chatId);
         return PendingIntent.GetActivity(context, requestCode, intent,
             PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable)!;
+    }
+
+    // MainActivity is exported. Only app-owned notification intents may carry a route.
+    internal static void MarkNotificationLaunch(Intent intent) => intent.PutExtra(LaunchTokenExtra, LaunchToken);
+
+    internal static bool ConsumeNotificationLaunch(Intent intent)
+    {
+        try
+        {
+            if (!string.Equals(intent.GetStringExtra(LaunchTokenExtra), LaunchToken, StringComparison.Ordinal)) return false;
+            intent.RemoveExtra(LaunchTokenExtra);
+            return true;
+        }
+        catch (Java.Lang.RuntimeException) { return false; }
     }
 
     private static int StableHash(string value)

@@ -59,10 +59,27 @@ public static class AttachmentExportFile
         string cleaned = builder.ToString().TrimStart().TrimEnd('.', ' ');
         if (cleaned.Length == 0) cleaned = "file";
         if (cleaned.Length > MaxNameLength || System.Text.Encoding.UTF8.GetByteCount(cleaned) > MaxNameBytes) cleaned = Shorten(cleaned);
-        string stem = Path.GetFileNameWithoutExtension(cleaned);
-        if (Array.Exists(ReservedNames, reserved => string.Equals(reserved, stem, StringComparison.OrdinalIgnoreCase)))
+        // Windows picks the device from the text before the first dot, so "NUL.tar.gz" is still NUL.
+        int firstDot = cleaned.IndexOf('.');
+        string device = (firstDot < 0 ? cleaned : cleaned[..firstDot]).TrimEnd(' ');
+        if (IsReservedDeviceName(device))
+        {
             cleaned = "_" + cleaned;
+            if (cleaned.Length > MaxNameLength || System.Text.Encoding.UTF8.GetByteCount(cleaned) > MaxNameBytes)
+                cleaned = Shorten(cleaned);
+        }
         return cleaned;
+    }
+
+    private static bool IsReservedDeviceName(string name)
+    {
+        if (Array.Exists(ReservedNames, reserved => string.Equals(reserved, name, StringComparison.OrdinalIgnoreCase)) ||
+            string.Equals(name, "CONIN$", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "CONOUT$", StringComparison.OrdinalIgnoreCase))
+            return true;
+        // COM0, LPT0 and the superscript digits are reserved too.
+        return name.Length == 4 && name[3] is ('0' or '\u00B9' or '\u00B2' or '\u00B3') &&
+            (name.StartsWith("COM", StringComparison.OrdinalIgnoreCase) || name.StartsWith("LPT", StringComparison.OrdinalIgnoreCase));
     }
 
     private static string Shorten(string name)

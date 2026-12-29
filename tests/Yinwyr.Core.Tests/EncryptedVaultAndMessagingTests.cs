@@ -1354,9 +1354,6 @@ public sealed class EncryptedVaultAndMessagingTests
             byte[] groupAC = PairingCeremony.DeriveCanonicalDirectGroupId(aliceAcct.AccountId, carolAcct.AccountId);
 
             long t = 1_700_000_000;
-            var aliceProof = IdentityAndFreshnessTests.SignedProof(aliceChain, t);
-            var bobProof = IdentityAndFreshnessTests.SignedProof(bobChain, t);
-            var carolProof = IdentityAndFreshnessTests.SignedProof(carolChain, t);
 
             using var aliceVault = EncryptedVault.OpenOrCreate(Path.Combine(dir, "alice.db"), aliceKey);
             using var bobVault = EncryptedVault.OpenOrCreate(Path.Combine(dir, "bob.db"), bobKey);
@@ -1396,7 +1393,9 @@ public sealed class EncryptedVaultAndMessagingTests
             var carolEngine = new MessagingEngine(carolVault, relay);
             for (int i = 0; i < 36; i++)
             {
-                var r = await carolEngine.EnqueueAndSendTextAsync("chat-alice", groupAC, aliceAcct.AccountId, carolChain, aliceChain, carolProof, aliceProof, $"carol-{i}", null, t);
+                var r = await carolEngine.EnqueueAndSendTextAsync("chat-alice", groupAC, aliceAcct.AccountId,
+                    carolChain, aliceChain, IdentityAndFreshnessTests.SignedProof(carolChain, t),
+                    IdentityAndFreshnessTests.SignedProof(aliceChain, t), $"carol-{i}", null, t);
                 Assert.Equal(MessageDeliveryState.Sent, r.State);
             }
 
@@ -1414,6 +1413,8 @@ public sealed class EncryptedVaultAndMessagingTests
             await relay.PutInboxAsync(aliceAcct.OwnDeviceId, aliceCap, RandomNumberGenerator.GetBytes(16), commitBytes, SHA384.HashData(commitBytes), t + 3600);
 
             var bobEngine = new MessagingEngine(bobVault, relay);
+            var aliceProof = IdentityAndFreshnessTests.SignedProof(aliceChain, t);
+            var bobProof = IdentityAndFreshnessTests.SignedProof(bobChain, t);
             var bobSend = await bobEngine.EnqueueAndSendTextAsync("chat-alice", groupAB, aliceAcct.AccountId, bobChain, aliceChain, bobProof, aliceProof, "After commit", null, t);
             Assert.Equal(MessageDeliveryState.Sent, bobSend.State);
 
@@ -1442,10 +1443,10 @@ public sealed class EncryptedVaultAndMessagingTests
             var drain = await aliceEngine.ReceiveInboxAsync(
                 aliceChain,
                 [
-                    new PeerMessagingContext("chat-bob", groupAB, bobChain, bobProof),
-                    new PeerMessagingContext("chat-carol", groupAC, carolChain, carolProof)
+                    new PeerMessagingContext("chat-bob", groupAB, bobChain, IdentityAndFreshnessTests.SignedProof(bobChain, t)),
+                    new PeerMessagingContext("chat-carol", groupAC, carolChain, IdentityAndFreshnessTests.SignedProof(carolChain, t))
                 ],
-                aliceProof,
+                IdentityAndFreshnessTests.SignedProof(aliceChain, t),
                 t);
             Assert.Equal(36, drain.ProcessedCount);
             Assert.Equal(1, drain.QuarantinedCount);
@@ -1664,8 +1665,6 @@ public sealed class EncryptedVaultAndMessagingTests
             byte[] group = PairingCeremony.DeriveCanonicalDirectGroupId(alice.AccountId, bob.AccountId);
             long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             long t = Now();
-            var aliceProof = IdentityAndFreshnessTests.SignedProof(aliceChain, t);
-            var bobProof = IdentityAndFreshnessTests.SignedProof(bobChain, t);
             Task<DirectSendAuthority> Authority(CancellationToken _)
             {
                 long now = Now();
@@ -1713,6 +1712,8 @@ public sealed class EncryptedVaultAndMessagingTests
 
             // Sealed but undispatched target: the reaction is dispatched at once
             // and the receiver defers it until the target arrives.
+            var aliceProof = IdentityAndFreshnessTests.SignedProof(aliceChain, t);
+            var bobProof = IdentityAndFreshnessTests.SignedProof(bobChain, t);
             var text1 = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", group, bob.AccountId,
                 aliceChain, bobChain, aliceProof, bobProof, "first", null, t, queueOnly: true);
             Assert.Equal(MessageDeliveryState.Queued, text1.State);
@@ -1742,6 +1743,8 @@ public sealed class EncryptedVaultAndMessagingTests
             var queued2 = aliceVault.QueuePendingTextSend(bob.AccountId, "chat-bob", "second", null, t + 3);
             Assert.NotNull(queued2);
             Assert.Equal(MessageDeliveryState.Queued, queued2!.State);
+            aliceProof = IdentityAndFreshnessTests.SignedProof(aliceChain, t + 4);
+            bobProof = IdentityAndFreshnessTests.SignedProof(bobChain, t + 4);
             var react2 = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
                 aliceChain, bobChain, aliceProof, bobProof, queued2.EventId, "❤️", t + 4);
             Assert.Equal(MessageDeliveryState.Queued, react2.State);
@@ -1800,7 +1803,8 @@ public sealed class EncryptedVaultAndMessagingTests
             var queuedSticker = aliceVault.QueuePendingAttachmentSend(bob.AccountId, "chat-bob", group, fileDraft, t + 8);
             Assert.Equal(MessageDeliveryState.Queued, queuedSticker.State);
             var reactSticker = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
-                aliceChain, bobChain, aliceProof, bobProof, queuedSticker.EventId, "🔥", t + 9);
+                aliceChain, bobChain, IdentityAndFreshnessTests.SignedProof(aliceChain, t + 9),
+                IdentityAndFreshnessTests.SignedProof(bobChain, t + 9), queuedSticker.EventId, "🔥", t + 9);
             Assert.Equal(MessageDeliveryState.Queued, reactSticker.State);
             var pendingSticker = Assert.Single(aliceVault.LoadPendingAttachmentSends("chat-bob", bob.AccountId, includeFailed: false));
             var sealedSticker = await aliceEngine.SendStagedAttachmentAsync("chat-bob", group, bob.AccountId,
@@ -1829,7 +1833,7 @@ public sealed class EncryptedVaultAndMessagingTests
             Assert.True(aliceVault.UpdatePendingTextSendState("chat-bob", queuedFailed!.EventId,
                 MessageDeliveryState.Failed, "offline too long"));
             var reactFailed = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
-                aliceChain, bobChain, aliceProof, bobProof, queuedFailed.EventId, "👍", t + 11);
+                aliceChain, bobChain, aliceEndProof, bobEndProof, queuedFailed.EventId, "👍", Math.Max(endNow, t + 11));
             Assert.Equal(MessageDeliveryState.Failed, reactFailed.State);
             Assert.Equal("", reactFailed.EventId);
             Assert.Equal("This message is no longer available.", reactFailed.ErrorMessage);
@@ -1850,6 +1854,8 @@ public sealed class EncryptedVaultAndMessagingTests
             // second bumps past the deferred first and wins locally and remotely.
             var queuedTwice = aliceVault.QueuePendingTextSend(bob.AccountId, "chat-bob", "twice", null, t + 12);
             Assert.NotNull(queuedTwice);
+            aliceProof = IdentityAndFreshnessTests.SignedProof(aliceChain, t + 13);
+            bobProof = IdentityAndFreshnessTests.SignedProof(bobChain, t + 13);
             var reactTwice1 = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
                 aliceChain, bobChain, aliceProof, bobProof, queuedTwice!.EventId, "👀", t + 13);
             var reactTwice2 = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
@@ -1866,6 +1872,8 @@ public sealed class EncryptedVaultAndMessagingTests
             var aliceTwice = aliceVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages
                 .Single(m => m.Id == queuedTwice.EventId);
             Assert.Equal(["🔥"], aliceTwice.Reactions);
+            aliceProof = IdentityAndFreshnessTests.SignedProof(aliceChain, t + 15);
+            bobProof = IdentityAndFreshnessTests.SignedProof(bobChain, t + 15);
             await aliceEngine.RetryPendingOutboxAsync(aliceChain, bobChain, aliceProof, bobProof, t + 15);
             Assert.True(await bobEngine.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
                 bobProof, aliceProof, 0, t + 15) >= 1);
@@ -1883,7 +1891,8 @@ public sealed class EncryptedVaultAndMessagingTests
             var queuedBound = aliceVault.QueuePendingTextSend(bob.AccountId, "chat-bob", "bound", null, t + 17);
             Assert.NotNull(queuedBound);
             var reactBound = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
-                aliceChain, bobChain, aliceProof, bobProof, queuedBound!.EventId, "👍", t + 18);
+                aliceChain, bobChain, IdentityAndFreshnessTests.SignedProof(aliceChain, t + 18),
+                IdentityAndFreshnessTests.SignedProof(bobChain, t + 18), queuedBound!.EventId, "👍", t + 18);
             Assert.Equal(MessageDeliveryState.Queued, reactBound.State);
             Assert.NotEqual("", reactBound.EventId);
         }

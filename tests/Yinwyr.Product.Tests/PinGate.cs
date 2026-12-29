@@ -85,6 +85,16 @@ internal static partial class Program
             await StaysLockedAsync("A device that answers a link code after the app locked waits behind the PIN gate.");
             await UnlockAsync();
 
+            await using (var hold = new VaultWriteHold(host.DebugVault!))
+            {
+                await hold.Entered;
+                host.HandleAppBackground();
+                host.RestorePinGate();
+                Require(host.Content is PinLockView && !hold.IsFinished,
+                    "The PIN gate mounts before an outstanding vault writer finishes.");
+            }
+            await UnlockAsync();
+
             shell.Navigate(AppRoute.Settings);
             shell.SelectSettings(SettingsSection.Account);
             await SettleAsync(window);
@@ -148,8 +158,14 @@ internal static partial class Program
         async Task UnlockAsync()
         {
             var gate = (PinLockView)host!.Content!;
+            Button? unlock = null;
+            await WaitAsync(() =>
+            {
+                unlock = gate.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => Equals(b.Content, "Unlock"));
+                return unlock?.IsEnabled == true;
+            }, "PIN input becomes available after storage is ready.");
             gate.GetVisualDescendants().OfType<TextBox>().First().Text = pin;
-            Click(gate.GetVisualDescendants().OfType<Button>().First(b => Equals(b.Content, "Unlock")));
+            Click(unlock!);
             await WaitAsync(() => ReferenceEquals(host.Content, host.DebugShell), "The PIN opens the workspace again.");
         }
 
@@ -158,6 +174,29 @@ internal static partial class Program
             var vault = EncryptedVault.OpenOrCreate(database, RandomNumberGenerator.GetBytes(32));
             await using var phone = new AccountLifecycle(vault, new YinwyrWireClient(origin, new OfflineHttpHandler()), "https://yinwyr.test", Witness());
             return await phone.BeginDeviceLinkAsync(accountId, "New phone");
+        }
+    }
+
+    private sealed class VaultWriteHold : IAsyncDisposable
+    {
+        private readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Task writer;
+
+        internal VaultWriteHold(EncryptedVault vault) => writer = Task.Run(() =>
+            vault.RunWriteTransaction((_, _) =>
+            {
+                entered.SetResult();
+                release.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            }));
+
+        internal Task Entered => entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        internal bool IsFinished => writer.IsCompleted;
+
+        public async ValueTask DisposeAsync()
+        {
+            release.TrySetResult();
+            await writer;
         }
     }
 

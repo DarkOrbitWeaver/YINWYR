@@ -236,4 +236,27 @@ public sealed class AttachmentExportFileTests
         Assert.Contains("1 in Music/YINWYR", mixed);
     }
 
+    [Theory]
+    [InlineData("NUL.tar.gz", "_NUL.tar.gz")]
+    [InlineData("con.backup.txt", "_con.backup.txt")]
+    [InlineData("COM1.report.pdf", "_COM1.report.pdf")]
+    [InlineData("AUX .txt", "_AUX .txt")]
+    [InlineData("COM0", "_COM0")]
+    [InlineData("LPT0.txt", "_LPT0.txt")]
+    [InlineData("COM\u00B9.txt", "_COM\u00B9.txt")]
+    [InlineData("lpt\u00B3", "_lpt\u00B3")]
+    [InlineData("CONIN$", "_CONIN$")]
+    [InlineData("conout$.log", "_conout$.log")]
+    public void WindowsDeviceNamesAreNeverUsedAsFileNames(string received, string expected) =>
+        Assert.Equal(expected, AttachmentExportFile.SafeFileName(received));
+
+    [Theory]
+    [InlineData("console.txt")]
+    [InlineData("COM10.txt")]
+    [InlineData("LPT12")]
+    [InlineData("nullable.tar.gz")]
+    [InlineData("report.CON.txt")]
+    [InlineData("COMA.txt")]
+    public void OrdinaryNamesThatOnlyResembleDevicesAreKept(string name) =>
+        Assert.Equal(name, AttachmentExportFile.SafeFileName(name));
 }

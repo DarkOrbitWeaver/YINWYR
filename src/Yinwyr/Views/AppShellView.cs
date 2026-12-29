@@ -624,7 +624,7 @@ public sealed partial class AppShellView : UserControl
     public IReadOnlyList<string> VisibleNames => page.Names;
     internal bool NotificationsEnabled { get; private set; } = true;
     internal bool NotificationSoundEnabled { get; private set; } = true;
-    internal bool NotificationShowPreview { get; private set; } = true;
+    internal bool NotificationShowPreview { get; private set; }
     internal bool CallRingtoneEnabled { get; private set; } = true;
     internal bool CallCuesEnabled { get; private set; } = true;
     internal bool ProtectScreenContent => privacyProtectScreens;
@@ -747,7 +747,7 @@ public sealed partial class AppShellView : UserControl
         {
             NotificationsEnabled = false;
             NotificationSoundEnabled = false;
-            NotificationShowPreview = true;
+            NotificationShowPreview = false;
             privacyMode = AppLockMode.Normal;
             privacyHasPin = false;
             previewMessagingAccess = false;

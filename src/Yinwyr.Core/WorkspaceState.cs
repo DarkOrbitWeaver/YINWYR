@@ -168,7 +168,8 @@ public sealed record DeviceEntry(
     bool IsApprovingDevice,
     string AddedDate,
     string LastChecked,
-    bool PendingRemoval = false);
+    bool PendingRemoval = false,
+    bool AwaitingOwnerAdmission = false);
 
 public sealed record WorkspaceSnapshot(
     string AccountHandle,

@@ -254,7 +254,8 @@ public sealed class ProtectedVaultTests
             });
             Assert.Throws<InvalidDataException>(() => vault.ReadPrivacyPreferences());
             Assert.True(vault.ResetMalformedPinLock());
-            Assert.Equal(new PrivacyPreferences(AppLockMode.Normal, false), vault.ReadPrivacyPreferences());
+            Assert.Equal(new PrivacyPreferences(AppLockMode.Normal, false, ProtectScreenContent: true),
+                vault.ReadPrivacyPreferences());
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
@@ -634,7 +635,7 @@ public sealed class ProtectedVaultTests
                 {
                     using var cmd = conn.CreateCommand();
                     cmd.Transaction = tx;
-                    cmd.CommandText = "PRAGMA user_version = 1;";
+                    cmd.CommandText = "DROP INDEX idx_events_chat_seq; PRAGMA user_version = 15;";
                     cmd.ExecuteNonQuery();
                 });
             }
@@ -647,6 +648,17 @@ public sealed class ProtectedVaultTests
                     return Convert.ToInt32(cmd.ExecuteScalar());
                 }));
                 Assert.Equal("zero revision", vault.BuildWorkspaceSnapshot(false, false).Conversations.Single().Draft);
+                Assert.True(vault.RunRead(conn =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = """
+                        EXPLAIN QUERY PLAN SELECT MAX(logical_seq) FROM events WHERE chat_id='chat';
+                        """;
+                    using var rows = cmd.ExecuteReader();
+                    while (rows.Read())
+                        if (rows.GetString(3).Contains("idx_events_chat_seq", StringComparison.Ordinal)) return true;
+                    return false;
+                }));
             }
         }
         finally

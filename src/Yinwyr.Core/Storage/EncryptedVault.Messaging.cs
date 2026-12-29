@@ -1373,18 +1373,24 @@ public sealed partial class EncryptedVault
     {
         var devices = new List<DeviceEntry>();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT * FROM devices ORDER BY added_at ASC;";
+        cmd.CommandText = """
+            SELECT d.*, EXISTS(SELECT 1 FROM linked_enrollment l JOIN account_enrollment e ON e.id=l.id
+                WHERE l.id=1 AND e.is_confirmed=1) AS awaiting_owner_admission
+            FROM devices d ORDER BY d.added_at ASC;
+            """;
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
             byte[] id = (byte[])reader["device_id"];
             long added = Convert.ToInt64(reader["added_at"]);
+            bool current = ownDevId is not null && id.AsSpan().SequenceEqual(ownDevId);
             devices.Add(new DeviceEntry(
                 Convert.ToHexString(id), (string)reader["label"],
-                ownDevId is not null && id.AsSpan().SequenceEqual(ownDevId),
+                current,
                 Convert.ToInt32(reader["is_approving"]) != 0,
                 DateTimeOffset.FromUnixTimeSeconds(added).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                "Not checked", Convert.ToInt32(reader["pending_removal"]) != 0));
+                "Not checked", Convert.ToInt32(reader["pending_removal"]) != 0,
+                current && Convert.ToInt32(reader["awaiting_owner_admission"]) != 0));
         }
         return devices;
     }

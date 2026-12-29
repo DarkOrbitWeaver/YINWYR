@@ -462,6 +462,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         intent.SetAction(action);
         if (!string.IsNullOrEmpty(chatId)) intent.PutExtra(AndroidNotificationPresenter.ChatExtra, chatId);
         if (!string.IsNullOrEmpty(callToken)) intent.PutExtra(AndroidNotificationPresenter.CallTokenExtra, callToken);
+        AndroidNotificationPresenter.MarkNotificationLaunch(intent);
         intent.SetFlags(ActivityFlags.SingleTop);
         context.StartActivity(intent);
     }
@@ -533,14 +534,17 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         }
         if (OperatingSystem.IsAndroidVersionAtLeast(33)) SetRecentsScreenshotEnabled(false);
         AndroidCallActions.Attach(this);
-        pendingNotificationChat = TakeNotificationChat(Intent) ?? pendingNotificationChat;
-        if (AndroidCallActions.IsCallAction(Intent?.Action))
+        if (Intent is { } launch && IsNotificationLaunch(launch))
         {
-            pendingCallAction = Intent!.Action;
-            pendingCallChatId = Intent.GetStringExtra(AndroidNotificationPresenter.ChatExtra);
-            pendingCallToken = Intent.GetStringExtra(AndroidNotificationPresenter.CallTokenExtra);
-            Intent.RemoveExtra(AndroidNotificationPresenter.ChatExtra);
-            Intent.RemoveExtra(AndroidNotificationPresenter.CallTokenExtra);
+            if (AndroidCallActions.IsCallAction(launch.Action))
+            {
+                pendingCallAction = launch.Action;
+                pendingCallChatId = TakeNotificationChat(launch);
+                pendingCallToken = launch.GetStringExtra(AndroidNotificationPresenter.CallTokenExtra);
+                launch.RemoveExtra(AndroidNotificationPresenter.CallTokenExtra);
+            }
+            else
+                pendingNotificationChat = TakeNotificationChat(launch) ?? pendingNotificationChat;
         }
         configureMobile = login =>
         {
@@ -681,6 +685,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         base.OnNewIntent(intent);
         if (intent is null) return;
         Intent = intent;
+        if (!IsNotificationLaunch(intent)) return;
         if (AndroidCallActions.IsCallAction(intent.Action))
         {
             string action = intent.Action!;
@@ -696,6 +701,10 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         if (host is not null) host.OpenPendingChat(chat);
         else pendingNotificationChat = chat;
     }
+
+    private static bool IsNotificationLaunch(Intent intent) =>
+        (intent.Action == AndroidNotificationPresenter.OpenChatAction || AndroidCallActions.IsCallAction(intent.Action)) &&
+        AndroidNotificationPresenter.ConsumeNotificationLaunch(intent);
 
     private Task EraseAndroidArtifactsAsync(CancellationToken ct)
     {

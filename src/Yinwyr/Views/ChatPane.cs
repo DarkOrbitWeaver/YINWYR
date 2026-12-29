@@ -395,6 +395,7 @@ internal sealed partial class ChatPane : UserControl
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             Padding = new Thickness(6, 4),
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 0,
             CornerRadius = new CornerRadius(8),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,

@@ -4863,23 +4863,23 @@ internal static partial class Program
         var toggles = shell.GetVisualDescendants().OfType<ToggleSwitch>().ToArray();
         var enable = toggles.Single(t => AutomationProperties.GetName(t) == "Notifications");
         var sound = toggles.Single(t => AutomationProperties.GetName(t) == "Message sounds");
-        var previews = toggles.Single(t => AutomationProperties.GetName(t) == "Message previews");
-        Require(enable.IsChecked == true && sound.IsChecked == true && previews.IsChecked == true,
-            "Notifications, message sounds, and previews default to on.");
+        var previews = toggles.Single(t => AutomationProperties.GetName(t) == "Notification previews");
+        Require(enable.IsChecked == true && sound.IsChecked == true && previews.IsChecked == false,
+            "Message alerts and sound default to on with private previews.");
         Require(sound.IsEffectivelyVisible && previews.IsEffectivelyVisible,
             "Sound and previews are visible when notifications are on.");
         enable.IsChecked = false;
         await SettleAsync(window);
         Require(!shell.NotificationsEnabled, "Disabling notifications updates the workspace setting.");
         sound = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Message sounds");
-        previews = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Message previews");
+        previews = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Notification previews");
         Require(!sound.IsEffectivelyVisible && !previews.IsEffectivelyVisible,
             "Sound and previews are hidden while notifications are off.");
         enable.IsChecked = true;
         await SettleAsync(window);
         Require(shell.NotificationsEnabled, "Enabling notifications updates the workspace setting.");
         sound = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Message sounds");
-        previews = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Message previews");
+        previews = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Notification previews");
         Require(sound.IsEffectivelyVisible && previews.IsEffectivelyVisible, "Sound and previews appear once notifications are on.");
         sound.IsChecked = true;
         previews.IsChecked = false;
@@ -6426,6 +6426,13 @@ internal static partial class Program
             alerts.Reply!("on my way");
             await WaitForSendsAsync(1);
             Require(Waiting().SequenceEqual(["on my way"]), "A notification reply is kept while a photo is open.");
+            var previousReply = alerts.Reply;
+            host.DebugShell!.SetNotificationSettings(enabled: true, sound: false, showPreview: false);
+            host.RefreshAfterInboxSync(host.DebugLifecycle!, new InboxSyncResult(true, [new InboxSyncChat(chatId, 1, false, late)]));
+            Require(alerts.Chats.Last() == "" && alerts.Sender is null && alerts.Preview is null &&
+                alerts.Count == 0 && alerts.Reply is null, "Private alerts contain no chat, sender, count, text or reply.");
+            previousReply!("reply after hiding previews");
+            Require(Waiting().SequenceEqual(["on my way"]), "A reply retained from a detailed alert cannot send with previews off.");
             viewer.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) is "Close" or "Back")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             bool Listed() => host.DebugShell!.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == late);
@@ -8262,10 +8269,16 @@ internal static partial class Program
     {
         public List<string> Chats { get; } = [];
         public Action<string>? Reply { get; private set; }
+        public string? Sender { get; private set; }
+        public string? Preview { get; private set; }
+        public int Count { get; private set; }
         public void ShowMessage(string chatId, string? sender, int count, string? preview, bool playSound, Action open, Action<string>? reply = null)
         {
             Chats.Add(chatId);
             Reply = reply;
+            Sender = sender;
+            Preview = preview;
+            Count = count;
         }
         public void ShowCall(string chatId, string? caller, bool playSound, Action open, Action? answer = null, Action? decline = null, string? callToken = null) { }
         public void ClearCall() { }
@@ -8897,32 +8910,15 @@ internal static partial class Program
         if (captureDirectory is not null)
             Capture(window, captureDirectory, "pinlock-snow.png");
 
-        // 7. About manual GitHub update warning gate (Obsidian)
         UiTheme.Apply(UiTheme.Obsidian);
         settings.ShowSection(SettingsSection.About, snap, compact: false, currentTextScale: 1.0, currentEnterSends: true, currentReduceMotion: false, currentTheme: UiTheme.Obsidian);
         window.Width = 520; window.Height = 680;
         window.Content = settings;
         await SettleAsync(window);
-        var checkUpdatesBtn = settings.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Check for updates"));
-        Click(checkUpdatesBtn);
-        await SettleAsync(window);
-        var ackCheck = settings.GetVisualDescendants().OfType<CheckBox>().Single(c => AutomationProperties.GetName(c) == "I understand this can compromise my safety");
-        var continueUpdateBtn = settings.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Continue"));
-        var cancelUpdateBtn = settings.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Cancel"));
-        if (ackCheck.IsChecked == true || continueUpdateBtn.IsEnabled)
-            throw new InvalidOperationException("Update continue button must start disabled and unchecked.");
+        Require(settings.GetVisualDescendants().OfType<Button>().Count(b => Equals(b.Content, "Open GitHub releases")) == 1,
+            "About has one manual release action.");
         if (captureDirectory is not null)
-            Capture(window, captureDirectory, "about-updates-gate-obsidian.png");
-        ackCheck.IsChecked = true;
-        await SettleAsync(window);
-        if (!continueUpdateBtn.IsEnabled)
-            throw new InvalidOperationException("Update continue button must enable when checkbox is checked.");
-        Click(cancelUpdateBtn);
-        await SettleAsync(window);
-        Click(checkUpdatesBtn);
-        await SettleAsync(window);
-        if (ackCheck.IsChecked == true || continueUpdateBtn.IsEnabled)
-            throw new InvalidOperationException("Update consent must reset after cancelling.");
+            Capture(window, captureDirectory, "about-releases-obsidian.png");
 
         UiTheme.Apply(UiTheme.Obsidian);
     }

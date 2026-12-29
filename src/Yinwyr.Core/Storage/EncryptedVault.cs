@@ -13,7 +13,7 @@ public sealed partial class EncryptedVault : IDisposable
     // 4 = message-first introductions (contacts.is_new_person, uploaded
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
-    internal const int CurrentSchemaVersion = 15;
+    internal const int CurrentSchemaVersion = 16;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -124,7 +124,7 @@ public sealed partial class EncryptedVault : IDisposable
             if (schemaVersion > CurrentSchemaVersion)
                 throw new InvalidDataException("This vault was written by a newer YINWYR version.");
             if (schemaVersion == CurrentSchemaVersion) RunOpenMaintenance(conn);
-            else EnsureSchema(conn);
+            else EnsureSchema(conn, schemaVersion);
             return new EncryptedVault(fullPath, lockStream, conn, raw256BitKey);
         }
         catch
@@ -248,7 +248,7 @@ public sealed partial class EncryptedVault : IDisposable
         cmd.ExecuteNonQuery();
     }
 
-    private static void EnsureSchema(SqliteConnection conn)
+    private static void EnsureSchema(SqliteConnection conn, int schemaVersion)
     {
         Exec(conn, """
             CREATE TABLE IF NOT EXISTS local_appearance (
@@ -280,7 +280,7 @@ public sealed partial class EncryptedVault : IDisposable
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 enabled INTEGER NOT NULL,
                 sound INTEGER NOT NULL,
-                show_previews INTEGER NOT NULL DEFAULT 1 CHECK (show_previews IN (0, 1))
+                show_previews INTEGER NOT NULL DEFAULT 0 CHECK (show_previews IN (0, 1))
             );
 
             CREATE TABLE IF NOT EXISTS local_profile (
@@ -1133,9 +1133,20 @@ public sealed partial class EncryptedVault : IDisposable
                     throw new InvalidDataException("Foreign key violations after schema migration.");
             }
             CreateHistoryRevisions(conn, tx);
+            using (var privacy = conn.CreateCommand())
+            {
+                privacy.Transaction = tx;
+                privacy.CommandText = """
+                    INSERT OR IGNORE INTO local_privacy(id, lock_mode, screen_protection) VALUES(1, 0, $protect);
+                    """;
+                privacy.Parameters.AddWithValue("$protect", schemaVersion == 0 ? 1 : 0);
+                privacy.ExecuteNonQuery();
+            }
             using (var version = conn.CreateCommand())
             {
                 version.Transaction = tx;
+                version.CommandText = "CREATE INDEX IF NOT EXISTS idx_events_chat_seq ON events(chat_id, logical_seq);";
+                version.ExecuteNonQuery();
                 version.CommandText = $"PRAGMA user_version = {CurrentSchemaVersion};";
                 version.ExecuteNonQuery();
             }
