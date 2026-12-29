@@ -35,7 +35,7 @@ public sealed partial class EncryptedVault
         cmd.CommandText = "SELECT enabled, sound, show_previews FROM local_notifications WHERE id=1;";
         using var row = cmd.ExecuteReader();
         return row.Read() ? new NotificationPreferences(row.GetBoolean(0), row.GetBoolean(1), row.GetBoolean(2))
-            : new NotificationPreferences(true, true);
+            : new NotificationPreferences(false, true);
     });
 
     public void SaveNotificationPreferences(NotificationPreferences preferences)

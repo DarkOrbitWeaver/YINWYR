@@ -4898,10 +4898,10 @@ internal static partial class Program
         var enable = toggles.Single(t => AutomationProperties.GetName(t) == "Notifications");
         var sound = toggles.Single(t => AutomationProperties.GetName(t) == "Message sounds");
         var previews = toggles.Single(t => AutomationProperties.GetName(t) == "Notification previews");
-        Require(enable.IsChecked == true && sound.IsChecked == true && previews.IsChecked == false,
-            "Message alerts and sound default to on with private previews.");
-        Require(sound.IsEffectivelyVisible && previews.IsEffectivelyVisible,
-            "Sound and previews are visible when notifications are on.");
+        Require(enable.IsChecked != true && sound.IsChecked == true && previews.IsChecked == false,
+            "Notifications start off until turned on; sound defaults on and previews stay private.");
+        Require(!sound.IsEffectivelyVisible && !previews.IsEffectivelyVisible,
+            "Sound and previews stay hidden while notifications are off.");
         enable.IsChecked = false;
         await SettleAsync(window);
         Require(!shell.NotificationsEnabled, "Disabling notifications updates the workspace setting.");

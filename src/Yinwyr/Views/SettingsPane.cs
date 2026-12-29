@@ -37,7 +37,7 @@ internal sealed class SettingsPane : UserControl
     private bool enterSends = true;
     private bool reduceMotion;
     private string theme = UiTheme.Obsidian;
-    private bool notificationEnabled = true;
+    private bool notificationEnabled;
     private bool notificationSound = true;
     private bool notificationShowPreview;
     private bool desktopTrayAvailable;

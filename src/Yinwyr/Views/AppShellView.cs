@@ -633,7 +633,7 @@ public sealed partial class AppShellView : UserControl
     public bool SheetVisible => sheetScrim.IsVisible;
     public string Draft => chatPane.CurrentDraft;
     public IReadOnlyList<string> VisibleNames => page.Names;
-    internal bool NotificationsEnabled { get; private set; } = true;
+    internal bool NotificationsEnabled { get; private set; }
     internal bool NotificationSoundEnabled { get; private set; } = true;
     internal bool NotificationShowPreview { get; private set; }
     internal bool CallRingtoneEnabled { get; private set; } = true;
@@ -1553,6 +1553,7 @@ public sealed partial class AppShellView : UserControl
         notificationPermissionRequired = required;
         notificationPermissionGranted = granted;
         settingsPane.SetNotificationPermissionState(required, granted);
+        if (route == AppRoute.Settings) RefreshList();
     }
 
     private async void ApplyNotificationSettings(bool enabled, bool sound, bool showPreview)
@@ -2670,6 +2671,7 @@ public sealed partial class AppShellView : UserControl
     {
         if (!settingsPane.NotificationsAvailable) return null;
         if (!NotificationsEnabled) return "Off";
+        if (notificationPermissionRequired && !notificationPermissionGranted) return "Blocked";
         return NotificationSoundEnabled ? "On · sound" : "On";
     }
 
