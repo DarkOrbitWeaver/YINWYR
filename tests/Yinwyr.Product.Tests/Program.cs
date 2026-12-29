@@ -5042,7 +5042,8 @@ internal static partial class Program
         var protectionToggle = toggles.Single(t => AutomationProperties.GetName(t) == "Screen protection (this device)");
         Require(protectionToggle.IsChecked != true, "Screen protection defaults off.");
         protectionToggle.IsChecked = true;
-        Require(protectionRequested == true, "Enabling screen protection requests opt-in.");
+        Require(protectionRequested == true && protectionToggle.IsChecked != true,
+            "The screen protection switch keeps its saved value while the change awaits confirmation.");
         bool? downloadVerificationRequested = null;
         shell.DownloadVerificationRequested += enabled => downloadVerificationRequested = enabled;
         var verifyToggle = toggles.Single(t => AutomationProperties.GetName(t) == "Verify downloads");

@@ -211,12 +211,14 @@ public sealed partial class AccountHost
                 vault.SetScreenProtection(previous);
                 ApplyScreenProtectionPreference(previous);
                 shell.ShowOperationError("Couldn't change screen protection on this device.");
+                shell.RefreshPrivacy();
                 return;
             }
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {
             shell.ShowOperationError("Couldn't change screen protection.");
+            shell.RefreshPrivacy();
             return;
         }
         PresentPrivacy(vault.ReadPrivacyPreferences());

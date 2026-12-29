@@ -51,6 +51,7 @@ internal sealed class SettingsPane : UserControl
     private PrivacyPreferences privacy = new(AppLockMode.Normal, false);
     private bool privacyConfigurable;
     private bool downloadVerificationAvailable;
+    private bool screenProtectionBusy;
     private bool serviceAvailable;
     private LocalProfile localProfile = new(null, null);
     private WriteableBitmap? localAvatarBitmap;
@@ -639,9 +640,19 @@ internal sealed class SettingsPane : UserControl
         AutomationProperties.SetName(screenToggle, "Screen protection (this device)");
         screenToggle.IsCheckedChanged += (_, _) =>
         {
-            if (!privacyConfigurable) return;
+            if (!privacyConfigurable || screenProtectionBusy) return;
             bool on = screenToggle.IsChecked == true;
-            if (on != privacy.ProtectScreenContent) ScreenProtectionRequested?.Invoke(on);
+            if (on == privacy.ProtectScreenContent) return;
+            screenProtectionBusy = true;
+            screenToggle.IsChecked = privacy.ProtectScreenContent;
+            screenToggle.IsEnabled = false;
+            try { ScreenProtectionRequested?.Invoke(on); }
+            finally
+            {
+                screenProtectionBusy = false;
+                screenToggle.IsChecked = privacy.ProtectScreenContent;
+                screenToggle.IsEnabled = privacyConfigurable;
+            }
         };
         body.Children.Add(SettingRow("Screen protection (this device)", screenToggle));
 
