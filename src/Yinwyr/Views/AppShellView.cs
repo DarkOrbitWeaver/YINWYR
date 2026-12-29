@@ -540,7 +540,7 @@ public sealed partial class AppShellView : UserControl
         inactiveTabs.Clear();
         snapshot = next;
         snapshotActiveChatId = selectedBefore;
-        chatPane.SetMultiDeviceSync(next.Devices.Count > 1);
+        ApplySavedSyncState(next);
         readInCurrentWindow.Clear();
         conversations.Clear();
         conversations.AddRange(next.Conversations);
@@ -1333,12 +1333,19 @@ public sealed partial class AppShellView : UserControl
         settingsPane.ClearDownloadsRequested += ConfirmClearDownloads;
     }
 
+    private void ApplySavedSyncState(WorkspaceSnapshot next)
+    {
+        int activeDevices = next.Devices.Count(d => !d.PendingRemoval && !d.AwaitingOwnerAdmission);
+        bool currentAdmitted = !next.Devices.Any(d => d.IsCurrentDevice && d.AwaitingOwnerAdmission);
+        chatPane.SetSavedSyncState(next.SyncEnabled && currentAdmitted, activeDevices);
+    }
+
     public void LoadSnapshot(WorkspaceSnapshot next)
     {
         if (draftSession is not null) throw new InvalidOperationException("Close this workspace before changing accounts.");
         inactiveTabs.Clear();
         snapshot = next;
-        chatPane.SetMultiDeviceSync(next.Devices.Count > 1);
+        ApplySavedSyncState(next);
         conversations.Clear();
         conversations.AddRange(next.Conversations);
         friends.Clear();

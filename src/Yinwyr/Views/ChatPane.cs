@@ -1115,7 +1115,7 @@ internal sealed partial class ChatPane : UserControl
         };
         if (savedConversation)
         {
-            SetSubtitle(multiDeviceSync ? "Synced across your devices" : "On this device", true);
+            SetSubtitle(SavedSubtitleText(entry), true);
         }
         else
         {
@@ -1787,6 +1787,17 @@ internal sealed partial class ChatPane : UserControl
             });
         }
 
+        MessageDeliveryState markerDelivery = msg.Delivery;
+        if (albumMessages is { Count: > 1 })
+        {
+            // One marker for the album: the state that needs attention wins over a settled one.
+            if (albumMessages.Any(m => m.Delivery == MessageDeliveryState.Failed)) markerDelivery = MessageDeliveryState.Failed;
+            else if (albumMessages.Any(m => m.Delivery == MessageDeliveryState.Uncertain)) markerDelivery = MessageDeliveryState.Uncertain;
+            else if (albumMessages.Any(m => m.Delivery is MessageDeliveryState.Expired or MessageDeliveryState.Cancelled)) markerDelivery = MessageDeliveryState.Failed;
+            else if (albumMessages.Any(m => m.Delivery is MessageDeliveryState.Queued or MessageDeliveryState.WaitingProof or MessageDeliveryState.Sending)) markerDelivery = MessageDeliveryState.Queued;
+            else if (albumMessages.All(m => m.Delivery == MessageDeliveryState.Synced)) markerDelivery = MessageDeliveryState.Synced;
+            else if (albumMessages.All(m => m.Delivery == MessageDeliveryState.Saved)) markerDelivery = MessageDeliveryState.Saved;
+        }
         StackPanel? meta = null;
         if (showFooter)
         {
@@ -1802,7 +1813,7 @@ internal sealed partial class ChatPane : UserControl
                 FontSize = 11.5, Foreground = SecondaryBrush,
                 VerticalAlignment = VerticalAlignment.Center
             });
-            if (msg.IsOwn) meta.Children.Add(DeliveryGlyph(msg.Delivery, current?.IsSelfConversation == true));
+            if (msg.IsOwn) meta.Children.Add(DeliveryGlyph(markerDelivery, current?.IsSelfConversation == true));
         }
 
         SelectableTextBlock? selectableBody = null;
@@ -1846,6 +1857,18 @@ internal sealed partial class ChatPane : UserControl
             else contentStack.Children.Add(new MessageBodyLayout(body, meta, 21 * textScale));
         }
         else contentStack.Children.Add(body);
+
+        if (!showFooter && !msg.IsWithdrawn && msg.IsOwn && current?.IsSelfConversation == true)
+        {
+            // Grouped saved messages keep a compact state marker on every item.
+            var marker = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            marker.Children.Add(DeliveryGlyph(markerDelivery, true));
+            contentStack.Children.Add(marker);
+        }
 
         if (!msg.IsWithdrawn && msg.Attachment is null)
         {
@@ -2968,9 +2991,35 @@ internal sealed partial class ChatPane : UserControl
         timelineHost.ScrollIntoView(index);
     }
 
-    private bool multiDeviceSync;
+    private bool savedSyncEnabled;
+    private int savedActiveDevices;
 
-    internal void SetMultiDeviceSync(bool enabled) => multiDeviceSync = enabled;
+    internal void SetSavedSyncState(bool syncEnabled, int activeDevices)
+    {
+        savedSyncEnabled = syncEnabled;
+        savedActiveDevices = activeDevices;
+        if (current is { IsSelfConversation: true } entry)
+            SetSavedSubtitle(entry);
+    }
+
+    private void SetSavedSubtitle(ConversationEntry entry)
+    {
+        string text = SavedSubtitleText(entry);
+        if (!string.Equals(subtitleText.Text, text, StringComparison.Ordinal)) subtitleText.Text = text;
+        if (!subtitleText.IsVisible) subtitleText.IsVisible = true;
+    }
+
+    private string SavedSubtitleText(ConversationEntry entry)
+    {
+        if (!savedSyncEnabled || savedActiveDevices <= 1) return "On this device";
+        if (entry.Messages.Any(m => m.IsOwn && m.Delivery is MessageDeliveryState.Queued or MessageDeliveryState.Sending))
+            return "Syncing saved messages";
+        if (entry.Messages.Any(m => m.IsOwn && m.Delivery == MessageDeliveryState.WaitingProof))
+            return "Checking your devices";
+        if (entry.Messages.Any(m => m.IsOwn && m.Delivery is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain))
+            return "Saved on this device";
+        return "Synced across your devices";
+    }
 
     internal void SetLocalWorkspace() => localWorkspace = true;
 
@@ -2993,6 +3042,7 @@ internal sealed partial class ChatPane : UserControl
         {
             MessageDeliveryState.Delivered => Icons.Stroke(Icons.CheckDouble, 13, PrimaryBrush, 1.7),
             MessageDeliveryState.Synced => Icons.Stroke(Icons.CheckDouble, 13, SecondaryBrush, 1.7),
+            MessageDeliveryState.Saved => Icons.Stroke(Icons.Check, 13, SecondaryBrush, 1.7),
             MessageDeliveryState.Sent => Icons.Stroke(Icons.Check, 13, SecondaryBrush, 1.7),
             MessageDeliveryState.Queued or MessageDeliveryState.WaitingProof or MessageDeliveryState.Sending =>
                 Icons.Stroke(Icons.Clock, 12, SecondaryBrush, 1.7),
@@ -3034,8 +3084,8 @@ internal sealed partial class ChatPane : UserControl
         // Short status words. The glyph and the inline info card both use these labels.
         MessageDeliveryState.Delivered => "Delivered",
         MessageDeliveryState.Sent => "Sent",
-        MessageDeliveryState.Synced => isSavedChat ? "Synced" : "Sent from your other device",
-        MessageDeliveryState.Saved => "Saved",
+        MessageDeliveryState.Synced => isSavedChat ? "Recorded as synced" : "Sent from your other device",
+        MessageDeliveryState.Saved => isSavedChat ? "Saved on this device" : "Saved",
         MessageDeliveryState.Queued => isSavedChat ? "Syncing" : "Waiting for network",
         MessageDeliveryState.WaitingProof => "Checking devices",
         MessageDeliveryState.Sending => isSavedChat ? "Syncing" : "Sending",
