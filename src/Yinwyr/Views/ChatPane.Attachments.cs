@@ -1929,7 +1929,7 @@ internal sealed partial class ChatPane
             Text = initial,
             PlaceholderText = placeholder ?? "Add a caption",
             FontSize = touch ? 14 : 13,
-            MinHeight = touch ? 48 : 34,
+            MinHeight = touch ? 48 : 36,
             Padding = touch ? new Thickness(10, 8) : new Thickness(10, 6),
             Background = Brushes.Transparent,
             BorderBrush = Brushes.Transparent,

@@ -191,7 +191,7 @@ public sealed partial class AppShellView
         mediaTime.TextAlignment = TextAlignment.Right;
         mediaTime.Margin = new Thickness(8, 0, 2, 0);
 
-        double compactTransport = OperatingSystem.IsAndroid() ? 48 : 32;
+        double compactTransport = OperatingSystem.IsAndroid() ? 48 : 36;
         double compactPlay = OperatingSystem.IsAndroid() ? 48 : 36;
         mediaPreviousButton = CreatePlayerButton(Icons.Previous, 17, compactTransport, "Previous track",
             () => MediaPreviousRequested?.Invoke());
@@ -215,8 +215,8 @@ public sealed partial class AppShellView
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,
             VerticalContentAlignment = VerticalAlignment.Center,
-            Height = OperatingSystem.IsAndroid() ? 44 : 34,
-            MinHeight = OperatingSystem.IsAndroid() ? 44 : 34,
+            Height = OperatingSystem.IsAndroid() ? 44 : 36,
+            MinHeight = OperatingSystem.IsAndroid() ? 44 : 36,
             Padding = new Thickness(6, 0, 4, 0),
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0)

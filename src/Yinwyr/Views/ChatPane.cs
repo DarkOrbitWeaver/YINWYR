@@ -1904,7 +1904,7 @@ internal sealed partial class ChatPane : UserControl
             {
                 Name = identity ? "CompareCodes" : "RetrySend", Content = identity ? "Compare safety codes" : "Retry",
                 HorizontalAlignment = HorizontalAlignment.Right,
-                MinHeight = OperatingSystem.IsAndroid() ? 48 : 28, MinWidth = OperatingSystem.IsAndroid() ? 64 : 0,
+                MinHeight = OperatingSystem.IsAndroid() ? 48 : 36, MinWidth = OperatingSystem.IsAndroid() ? 64 : 0,
                 VerticalContentAlignment = VerticalAlignment.Center,
                 Foreground = Palette.ErrorText, FontWeight = FontWeight.SemiBold
             };
@@ -2470,7 +2470,7 @@ internal sealed partial class ChatPane : UserControl
                     var remove = new Button
                     {
                         Content = row,
-                        MinHeight = OperatingSystem.IsAndroid() ? 48 : 32,
+                        MinHeight = OperatingSystem.IsAndroid() ? 48 : 36,
                         Padding = new Thickness(6, 4),
                         VerticalContentAlignment = VerticalAlignment.Center
                     };

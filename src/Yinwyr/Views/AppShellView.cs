@@ -2149,7 +2149,7 @@ public sealed partial class AppShellView : UserControl
         {
             IsVisible = false,
             Padding = new Thickness(11, 7),
-            MinHeight = OperatingSystem.IsAndroid() ? 48 : 34,
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 36,
             Content = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -2170,7 +2170,7 @@ public sealed partial class AppShellView : UserControl
         {
             IsVisible = false,
             Padding = new Thickness(11, 7),
-            MinHeight = OperatingSystem.IsAndroid() ? 48 : 34,
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 36,
             Content = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -2197,7 +2197,7 @@ public sealed partial class AppShellView : UserControl
         {
             IsVisible = target == AppRoute.Messages,
             Padding = new Thickness(11, 7),
-            MinHeight = OperatingSystem.IsAndroid() ? 48 : 34,
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 36,
             Content = new TextBlock { Text = "New group", FontSize = 13, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center }
         };
         newGroupButton.Classes.Add("secondary");
