@@ -28,6 +28,7 @@ env:
 jobs:
   resolve:
     runs-on: ubuntu-latest
+    environment: release-qualification
     outputs:
       sha: ${{ steps.pin.outputs.sha }}
       android-version-code: ${{ steps.pin.outputs.android-version-code }}
@@ -35,9 +36,14 @@ jobs:
       - id: pin
         env:
           REVIEWED_COMMIT: ${{ inputs.commit }}
+          QUALIFIED_COMMIT: ${{ vars.YINWYR_QUALIFIED_COMMIT }}
         run: |
           if [[ "$GITHUB_REF" != refs/heads/main || ! "$REVIEWED_COMMIT" =~ ^[0-9a-f]{40}$ || "$REVIEWED_COMMIT" != "$GITHUB_SHA" ]]; then
             echo 'Run from main and enter the full reviewed SHA for this run.' >&2
+            exit 1
+          fi
+          if [[ "$REVIEWED_COMMIT" != "$QUALIFIED_COMMIT" ]]; then
+            echo 'This commit has no release qualification approval.' >&2
             exit 1
           fi
           if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
@@ -130,6 +136,10 @@ jobs:
   windows-artifact:
     needs: [resolve, server-gate, dotnet-gate]
     runs-on: windows-latest
+    env:
+      YinwyrServiceOrigin: ${{ vars.YINWYR_SERVICE_ORIGIN }}
+      YinwyrWitnessOrigin: ${{ vars.YINWYR_WITNESS_ORIGIN }}
+      YinwyrWitnessPublicKey: ${{ vars.YINWYR_WITNESS_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,10 +149,6 @@ jobs:
         with:
           global-json-file: global.json
       - name: Publish (Release, PublishAot from project)
-        env:
-          YinwyrServiceOrigin: ${{ vars.YINWYR_SERVICE_ORIGIN }}
-          YinwyrWitnessOrigin: ${{ vars.YINWYR_WITNESS_ORIGIN }}
-          YinwyrWitnessPublicKey: ${{ vars.YINWYR_WITNESS_PUBLIC_KEY }}
         run: >
           dotnet publish src/Yinwyr.Desktop -c Release -p:RuntimeIdentifier=win-x64 -p:RestoreLockedMode=true -o publish
           "-p:Version=$env:VERSION" '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
@@ -150,6 +156,7 @@ jobs:
         shell: pwsh
         run: >
           ./scripts/Write-ReleaseInputEvidence.ps1 -ArtifactDirectory publish -Runtime win-x64
+          -CoreAssembly src/Yinwyr.Core/obj/Release/net10.0/Yinwyr.Core.dll
           -Commit $env:GITHUB_SHA -Version $env:VERSION -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -160,6 +167,11 @@ jobs:
   android-artifact:
     needs: [resolve, server-gate, dotnet-gate]
     runs-on: ubuntu-latest
+    env:
+      YinwyrServiceOrigin: ${{ vars.YINWYR_SERVICE_ORIGIN }}
+      YinwyrWitnessOrigin: ${{ vars.YINWYR_WITNESS_ORIGIN }}
+      YinwyrWitnessPublicKey: ${{ vars.YINWYR_WITNESS_PUBLIC_KEY }}
+      YinwyrAndroidSigningCertificateHash: ${{ vars.YINWYR_ANDROID_SIGNING_CERTIFICATE_HASH }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -177,10 +189,6 @@ jobs:
       - name: Publish (Release, arm64, AOT)
         env:
           ANDROID_VERSION_CODE: ${{ needs.resolve.outputs.android-version-code }}
-          YinwyrServiceOrigin: ${{ vars.YINWYR_SERVICE_ORIGIN }}
-          YinwyrWitnessOrigin: ${{ vars.YINWYR_WITNESS_ORIGIN }}
-          YinwyrWitnessPublicKey: ${{ vars.YINWYR_WITNESS_PUBLIC_KEY }}
-          YinwyrAndroidSigningCertificateHash: ${{ vars.YINWYR_ANDROID_SIGNING_CERTIFICATE_HASH }}
         run: >
           dotnet publish src/Yinwyr.Android -c Release -f net10.0-android36.0
           -p:RuntimeIdentifier=android-arm64 -p:RestoreLockedMode=true
@@ -205,6 +213,7 @@ jobs:
         shell: pwsh
         run: >
           ./scripts/Write-ReleaseInputEvidence.ps1 -ArtifactDirectory signing-inputs -Runtime android-arm64
+          -CoreAssembly src/Yinwyr.Core/obj/Release/net10.0/Yinwyr.Core.dll
           -Commit $env:GITHUB_SHA -Version $env:VERSION -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

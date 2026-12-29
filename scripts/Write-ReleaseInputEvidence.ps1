@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory)] [string]$ArtifactDirectory,
+    [Parameter(Mandatory)] [string]$CoreAssembly,
     [Parameter(Mandatory)] [ValidateSet('win-x64', 'android-arm64')] [string]$Runtime,
     [Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{40}$')] [string]$Commit,
     [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+$')] [string]$Version,
@@ -14,6 +15,47 @@ if ($LASTEXITCODE -ne 0 -or $head -cne $Commit) { throw 'The checkout does not m
 
 $directory = (Resolve-Path -LiteralPath $ArtifactDirectory).ProviderPath
 if (-not (Get-ChildItem -LiteralPath $directory -File -Recurse)) { throw 'The build output directory is empty.' }
+
+$expected = [ordered]@{
+    YinwyrServiceOrigin = $env:YinwyrServiceOrigin
+    YinwyrWitnessOrigin = $env:YinwyrWitnessOrigin
+    YinwyrWitnessPublicKey = $env:YinwyrWitnessPublicKey
+}
+if ($Runtime -eq 'android-arm64') {
+    $expected.YinwyrAndroidSigningCertificateHash = $env:YinwyrAndroidSigningCertificateHash
+}
+
+$compiled = @{}
+$assemblyPath = (Resolve-Path -LiteralPath $CoreAssembly).ProviderPath
+$stream = [IO.File]::OpenRead($assemblyPath)
+try {
+    $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
+    try {
+        $reader = [System.Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
+        foreach ($handle in $reader.GetAssemblyDefinition().GetCustomAttributes()) {
+            $attribute = $reader.GetCustomAttribute($handle)
+            if ($attribute.Constructor.Kind.ToString() -ne 'MemberReference') { continue }
+            $row = [System.Reflection.Metadata.Ecma335.MetadataTokens]::GetRowNumber($attribute.Constructor)
+            $member = $reader.GetMemberReference([System.Reflection.Metadata.Ecma335.MetadataTokens]::MemberReferenceHandle($row))
+            if ($member.Parent.Kind.ToString() -ne 'TypeReference') { continue }
+            $row = [System.Reflection.Metadata.Ecma335.MetadataTokens]::GetRowNumber($member.Parent)
+            $type = $reader.GetTypeReference([System.Reflection.Metadata.Ecma335.MetadataTokens]::TypeReferenceHandle($row))
+            if ($reader.GetString($type.Namespace) -cne 'System.Reflection' -or
+                $reader.GetString($type.Name) -cne 'AssemblyMetadataAttribute') { continue }
+            $value = $reader.GetBlobReader($attribute.Value)
+            if ($value.ReadUInt16() -ne 1) { throw 'Invalid build metadata.' }
+            $name = $value.ReadSerializedString()
+            if (!$expected.Contains($name)) { continue }
+            if ($compiled.ContainsKey($name)) { throw "Duplicate build metadata for $name." }
+            $compiled[$name] = $value.ReadSerializedString()
+        }
+    } finally { $pe.Dispose() }
+} finally { $stream.Dispose() }
+foreach ($name in $expected.Keys) {
+    if ([string]::IsNullOrWhiteSpace($expected[$name]) -or $compiled[$name] -cne $expected[$name]) {
+        throw "Missing or mismatched build metadata for $name."
+    }
+}
 
 $manifest = Join-Path $directory 'SHA256SUMS'
 $metadata = Join-Path $directory 'build-inputs.json'
@@ -46,6 +88,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not determine the .NET SDK version.' }
     dotnetSdk = $sdk
     runId = $RunId
     runAttempt = $RunAttempt
+    service = $expected
     nugetLocks = @($locks)
 } | ConvertTo-Json | Set-Content -LiteralPath $metadata -Encoding utf8
 
