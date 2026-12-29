@@ -8979,6 +8979,12 @@ internal static partial class Program
         await SettleAsync(window);
         Require(settings.GetVisualDescendants().OfType<Button>().Count(b => Equals(b.Content, "Open GitHub releases")) == 1,
             "About has one manual release action.");
+        Require(settings.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Beta. Messaging security awaits independent review."),
+            "About states the beta review status.");
+        Require(settings.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "The service sees IP addresses, activity times and some device and call relationships."),
+            "About states the service metadata disclosure.");
+        Require(!settings.GetVisualDescendants().OfType<TextBlock>().Any(t => (t.Text ?? "").Contains("grab the installer", StringComparison.OrdinalIgnoreCase)),
+            "About does not instruct grabbing the installer.");
         if (captureDirectory is not null)
             Capture(window, captureDirectory, "about-releases-obsidian.png");
 

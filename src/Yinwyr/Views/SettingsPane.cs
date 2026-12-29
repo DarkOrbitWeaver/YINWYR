@@ -1241,11 +1241,11 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(new WolfMark { Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Left });
         body.Children.Add(new TextBlock { Text = "YINWYR", FontSize = 23, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
         body.Children.Add(Note(BuildIdentity()));
-        body.Children.Add(Note("The service sees your IP address and when you are active."));
+        body.Children.Add(Note("Beta. Messaging security awaits independent review."));
+        body.Children.Add(Note("The service sees IP addresses, activity times and some device and call relationships."));
 
         body.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 6, 0, 4) });
         body.Children.Add(new TextBlock { Text = "Updates", FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
-        body.Children.Add(Note("Updates are manual: grab the installer from GitHub."));
 
         var updateStatus = Note("");
         updateStatus.IsVisible = false;
