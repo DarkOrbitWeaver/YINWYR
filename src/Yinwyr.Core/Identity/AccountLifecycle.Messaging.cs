@@ -178,6 +178,7 @@ public sealed partial class AccountLifecycle
         CancellationToken token)
     {
         var own = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+        if (!own.OwnDeviceActive) throw new DeviceRemovedException();
         bool changed = false;
         long? busyRetryAfterSeconds = null;
 

@@ -3,6 +3,7 @@ using Yinwyr.Core.Identity;
 using Yinwyr.Core.Platform;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
+using Yinwyr.Core.Transport;
 using Xunit;
 using static Yinwyr.Core.Tests.ContactServiceFixture;
 
@@ -42,6 +43,8 @@ public sealed class RemovalAndGroupDeliveryTests
         Assert.Single(directory.Chain.ActiveDevices);
         Assert.Contains(directory.Chain.ActiveDevices,
             d => d.DeviceId.AsSpan().SequenceEqual(pc.DeviceId));
+        await Assert.ThrowsAsync<DeviceRemovedException>(() => phone.Lifecycle.SyncDirectInboxesAsync());
+        await Assert.ThrowsAsync<DeviceRemovedException>(() => tablet.Lifecycle.SyncPendingDirectInboxesAsync());
     }
 
     [Fact]
