@@ -28,7 +28,7 @@ public sealed partial class AccountHost
     private const string ReturnPrefix = "YW-LINK-RETURN-2:";
     private const string OwnerWelcomePrefix = "YW-OWNER-WELCOME-2:";
     private const string DeviceReplyPrefix = "YW-LINK-REPLY-3:";
-    private const int LinkDropPollIntervalMs = 2500;
+    private const int LinkDropPollIntervalMs = 750;
     private const string WaitingForNewDevice = "Waiting for new device";
 
     private bool CanLinkByPolicy()
@@ -2287,7 +2287,7 @@ public sealed partial class AccountHost
             ShowShellContent();
         });
         cancel.Click += (_, _) => { ClearLinkPage(); ShowShellContent(); };
-        Content = Page("Remove other devices?",
+        Content = Page(targets.Length == 1 ? "Remove 1 other device?" : $"Remove {targets.Length} other devices?",
             targets.Length == 1
                 ? "The other device will lose account access. Copies it already received remain. This device stays linked."
                 : $"All {targets.Length} other devices will lose account access. Copies they already received remain. This device stays linked.",

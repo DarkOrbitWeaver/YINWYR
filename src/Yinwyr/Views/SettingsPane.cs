@@ -858,6 +858,7 @@ internal sealed class SettingsPane : UserControl
                 d.IsCurrentDevice ? (d.IsApprovingDevice ? "This device · Approving device" : "This device") :
                 d.IsApprovingDevice ? "Approving device" : "Linked";
             details.Children.Add(Note(status));
+            details.Children.Add(Note($"Added {d.AddedDate}"));
             if (d.IsApprovingDevice && !d.PendingRemoval)
                 details.Children.Add(Note("Can approve new devices, remove linked devices and delete the account."));
             Grid.SetColumn(details, 1);
@@ -872,8 +873,7 @@ internal sealed class SettingsPane : UserControl
 
             var activity = new StackPanel
             {
-                IsVisible = false, Spacing = 6, Margin = new Thickness(54, 0, 0, 12),
-                Children = { Note($"Added {d.AddedDate}") }
+                IsVisible = false, Spacing = 6, Margin = new Thickness(54, 0, 0, 12)
             };
             if (!string.IsNullOrWhiteSpace(d.LastChecked) &&
                 !string.Equals(d.LastChecked, "Not checked", StringComparison.OrdinalIgnoreCase))
@@ -933,11 +933,14 @@ internal sealed class SettingsPane : UserControl
             list.Children.Add(IconActionButton("Finish linking this device", Icons.Devices, () => JoinOwnerGroupRequested?.Invoke()));
         }
 
-        list.Children.Add(revokeAll);
-        if (canManage && AccountAvailability.CanSendMessages)
-            list.Children.Add(Note("Removes every other device from this account. This device stays linked. Use it if a device was lost or compromised."));
-        else if (otherDevices.Count > 0 && otherDevices.Any(d => !d.PendingRemoval))
-            list.Children.Add(Note("Sign in on the approving device to remove other devices."));
+        if (otherDevices.Any(d => !d.PendingRemoval))
+        {
+            list.Children.Add(revokeAll);
+            if (canManage && AccountAvailability.CanSendMessages)
+                list.Children.Add(Note("Removes every other device from this account. This device stays linked. Use it if a device was lost or compromised."));
+            else
+                list.Children.Add(Note("Sign in on the approving device to remove other devices."));
+        }
 
         body.Children.Add(list);
     }

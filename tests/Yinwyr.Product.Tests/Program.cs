@@ -1582,9 +1582,9 @@ internal static partial class Program
             AutomationProperties.GetName(b) == "Cancel reply"), "Vertical movement does not trigger reply.");
         var replyPointer = new Pointer(103, PointerType.Touch, true);
         TouchPress(editedBubble, window, replyPointer, touchTarget);
-        TouchMove(editedBubble, window, replyPointer, touchTarget + new Vector(80, 2));
+        TouchMove(editedBubble, window, replyPointer, touchTarget + new Vector(-80, 2));
         var captured = replyPointer.Captured as Control ?? editedBubble;
-        TouchRelease(captured, window, replyPointer, touchTarget + new Vector(80, 2));
+        TouchRelease(captured, window, replyPointer, touchTarget + new Vector(-80, 2));
         await SettleAsync(window);
         Require(pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
             AutomationProperties.GetName(b) == "Cancel reply"), "Reply composer opens for a valid message.");
