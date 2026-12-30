@@ -463,19 +463,24 @@ public sealed class FirstConversationTests
         await using var first = creator;
         await using var second = requester;
         await SyncAsync(requester);
-        Assert.Equal(8, service.PackagesLeft(requester.DeviceId));
+        Assert.Equal(16, service.PackagesLeft(requester.DeviceId));
+        Assert.Equal(16, requester.Vault.CountUploadedPackages());
         await SyncAsync(requester);
-        Assert.Equal(8, service.PackagesLeft(requester.DeviceId));
+        Assert.Equal(16, service.PackagesLeft(requester.DeviceId));
 
+        // The creator's claim takes one package from the service. The requester still holds that key until
+        // its sync processes the Welcome, so the local count drops only then, and the top-up refills it in that pass.
         await IntroduceAsync(creator, requester, "hello");
-        Assert.Equal(7, service.PackagesLeft(requester.DeviceId));
-        await SyncAsync(requester);
         Assert.Equal(15, service.PackagesLeft(requester.DeviceId));
+        Assert.Equal(16, requester.Vault.CountUploadedPackages());
+        await SyncAsync(requester);
+        Assert.Equal(16, service.PackagesLeft(requester.DeviceId));
+        Assert.Equal(16, requester.Vault.CountUploadedPackages());
 
-        // The service is nearly full now, so the next daily batch is refused and its keys are dropped.
+        // A full stock uploads nothing on the daily check.
         requester.Vault.SetKeyPackageStockChecked(Now - 25 * 3600);
         await SyncAsync(requester);
-        Assert.Equal(15, service.PackagesLeft(requester.DeviceId));
+        Assert.Equal(16, service.PackagesLeft(requester.DeviceId));
         Assert.True(requester.Vault.KeyPackageStockCheckedSince(Now - 60));
         await SyncAsync(creator, requester);
         AssertTexts(requester, creator, "hello");

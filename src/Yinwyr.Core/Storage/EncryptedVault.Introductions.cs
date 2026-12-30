@@ -50,6 +50,13 @@ public sealed partial class EncryptedVault
         return Convert.ToInt64(cmd.ExecuteScalar()) == 1;
     });
 
+    internal int CountUploadedPackages() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM uploaded_key_packages;";
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    });
+
     internal void SetKeyPackageStockChecked(long time) => RunWriteTransaction((conn, tx) =>
     {
         using var cmd = conn.CreateCommand();
