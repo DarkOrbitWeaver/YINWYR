@@ -11,6 +11,8 @@ using Avalonia.Input.TextInput;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using Yinwyr.Controls;
 using Yinwyr.Core;
@@ -709,13 +711,20 @@ public sealed partial class AccountHost : UserControl
 
             var error = ErrorNote();
             var create = Primary("Create account");
-            RadioButton PrivacyChoice(string label, string detail, string artworkName)
+            using var artwork = AssetLoader.Open(new Uri("avares://Yinwyr/Assets/privacy-wolves.png"));
+            var wolves = Bitmap.DecodeToWidth(artwork, 512);
+            RadioButton PrivacyChoice(string label, string detail, int column)
             {
                 var title = Note(label);
                 title.Foreground = Palette.Primary;
                 title.FontWeight = FontWeight.SemiBold;
                 title.TextAlignment = TextAlignment.Center;
-                var art = new Image { Name = artworkName, Height = 76, Stretch = Stretch.Uniform };
+                int side = wolves.PixelSize.Width / 2;
+                var art = new Image
+                {
+                    Height = 106, Stretch = Stretch.Uniform,
+                    Source = new CroppedBitmap(wolves, new PixelRect(column * side, 0, side, side))
+                };
                 var check = new ContentControl
                 {
                     Content = Icons.Stroke(Icons.Check, 16, Palette.Primary),
@@ -757,8 +766,8 @@ public sealed partial class AccountHost : UserControl
                 return choice;
             }
 
-            var normal = PrivacyChoice("Normal user", "Friends see when you're online.", "NormalUserArt");
-            var careful = PrivacyChoice("High risk user", "Hide online status and typing.", "HighRiskUserArt");
+            var normal = PrivacyChoice("Normal user", "Friends see when you're online.", 0);
+            var careful = PrivacyChoice("High risk user", "Hide online status and typing.", 1);
             var choices = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 10 };
             Grid.SetColumn(careful, 1);
             choices.Children.Add(normal);
@@ -807,7 +816,7 @@ public sealed partial class AccountHost : UserControl
                 Begin(ct => EnrollAsync(handleValue, displayName, secret, nameEdited, restricted, ct));
             }
 
-            clearLinkPage = () => { name.Text = ""; ClearSecrets(); };
+            clearLinkPage = () => { wolves.Dispose(); name.Text = ""; ClearSecrets(); };
             create.Click += (_, _) => Submit();
             enrollmentBack = () =>
             {
