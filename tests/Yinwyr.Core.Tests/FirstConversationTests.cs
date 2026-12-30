@@ -799,6 +799,40 @@ public sealed class FirstConversationTests
         Assert.Empty(service.Paths);
     }
 
+    [Fact]
+    public async Task DirectChatsShareOneMailboxScan()
+    {
+        using var service = new ContactServiceFixture();
+        await using var owner = await service.CreateAccountAsync("mira");
+        await using var first = await service.CreateAccountAsync("jonas");
+        await using var second = await service.CreateAccountAsync("hana");
+        await SyncAsync(first, second, owner);
+        await IntroduceAsync(owner, first, "one");
+        await SyncAsync(first, owner);
+        await IntroduceAsync(owner, second, "two");
+        await SyncAsync(second, owner, first);
+        AssertTexts(first, owner, "one");
+        AssertTexts(second, owner, "two");
+        service.Paths.Clear();
+        await owner.Lifecycle.SyncDirectInboxesAsync();
+        Assert.Single(service.Paths, path => path == "/v1/inbox/pull");
+        Assert.Single(service.Paths, path => path == "/v1/groups/check");
+        Assert.DoesNotContain("/v1/groups/read", service.Paths);
+        service.RateLimitedPeer = first.Id;
+        service.Paths.Clear();
+        Assert.Equal(12, (await owner.Lifecycle.SyncDirectInboxesAsync()).RetryAfterSeconds);
+        Assert.DoesNotContain("/v1/lookup", service.Paths);
+        Assert.DoesNotContain("/v1/inbox/pull", service.Paths);
+        service.RateLimitedPeer = null;
+        await first.Lifecycle.SendDirectTextAsync(owner.Id, "first");
+        await second.Lifecycle.SendDirectTextAsync(owner.Id, "second");
+        var result = await owner.Lifecycle.SyncDirectInboxesAsync();
+        AssertTexts(owner, first, "one", "first");
+        AssertTexts(owner, second, "two", "second");
+        Assert.Equal(2, result.Received.Count);
+        Assert.Empty((await owner.Lifecycle.SyncDirectInboxesAsync()).Received);
+    }
+
     // The app notifies for what a sync pass reports, so that has to be new messages and nothing else.
     [Fact]
     public async Task ASyncReportsNewMessagesOnly()

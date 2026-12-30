@@ -668,8 +668,13 @@ public sealed class MessagingEngine
     internal Task<InboxDrainResult> DrainDirectEpochAsync(string chatId, byte[] groupId,
         ControlChainState ownChain, ControlChainState peerChain, FreshnessDecision ownProof,
         FreshnessDecision peerProof, long nowUnixSeconds, CancellationToken ct) =>
-        ReceiveInboxCoreAsync(ownChain, [new PeerMessagingContext(chatId, groupId, peerChain, peerProof)],
-            ownProof, 0, false, nowUnixSeconds, ct, maxPages: MaxPagesBeforeAdvance, beforeAdvance: true);
+        DrainDirectEpochsAsync(ownChain, [new PeerMessagingContext(chatId, groupId, peerChain, peerProof)],
+            ownProof, nowUnixSeconds, ct);
+
+    internal Task<InboxDrainResult> DrainDirectEpochsAsync(ControlChainState ownChain,
+        IReadOnlyList<PeerMessagingContext> peers, FreshnessDecision ownProof, long nowUnixSeconds, CancellationToken ct) =>
+        ReceiveInboxCoreAsync(ownChain, peers, ownProof, 0, false, nowUnixSeconds, ct,
+            maxPages: MaxPagesBeforeAdvance, beforeAdvance: true);
 
     public Task<InboxDrainResult> ReceiveInboxAsync(
         ControlChainState ownChain,

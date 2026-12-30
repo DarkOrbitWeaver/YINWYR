@@ -540,7 +540,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
 
     // Retry-After can be delay-seconds or an HTTP date. Values in the past
     // count as zero instead of a negative wait.
-    private static long? ReadRetryAfterSeconds(HttpResponseHeaders headers)
+    internal static long? ReadRetryAfterSeconds(HttpResponseHeaders headers)
     {
         if (headers.RetryAfter?.Delta is TimeSpan delta)
             return Math.Max(0, (long)Math.Ceiling(delta.TotalSeconds));

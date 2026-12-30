@@ -18,6 +18,41 @@ function bytes(fields:Map<number,CborValue>, id:number, length:number):Uint8Arra
   return value;
 }
 
+// Only report absence. Any occupied slot, including an expired one, still
+// requires the normal capability check and authenticated transition read.
+export async function checkGroupOrders(env: Env, body: Uint8Array): Promise<Uint8Array> {
+  const fields = decodeCborIntMap(body);
+  const ids = fields.get(1);
+  if (fields.size !== 3 || !(ids instanceof Uint8Array) || ids.length < 32 ||
+      ids.length > 32 * 32 || ids.length % 32 !== 0)
+    throw new ApiError(400, "invalid_group_order", "Invalid ordering slots.");
+  const capabilities = bytes(fields, 2, ids.length);
+  const parents = bytes(fields, 3, ids.length / 32 * 48);
+  const slots: string[] = [];
+  for (let offset = 0; offset < ids.length; offset += 32) {
+    const id = ids.subarray(offset, offset + 32);
+    if (id.every(value => value === 0) || capabilities.subarray(offset, offset + 32).every(value => value === 0))
+      throw new ApiError(400, "invalid_group_order", "Invalid ordering slot.");
+    slots.push(toHex(id));
+  }
+  if (new Set(slots).size !== slots.length)
+    throw new ApiError(400, "invalid_group_order", "Duplicate ordering slot.");
+  const parameters = slots.map(() => "?").join(",");
+  const rows = await env.YINWYR_ACCOUNTS.prepare(
+    `SELECT slot_id, capability_hash, parent_digest FROM group_order_slots WHERE slot_id IN (${parameters})`
+  ).bind(...slots).all<{ slot_id: string; capability_hash: string; parent_digest: string }>();
+  const flags = new Uint8Array(slots.length);
+  for (const row of rows.results) {
+    const i = slots.indexOf(row.slot_id);
+    const digest = await sha256(capabilities.subarray(i * 32, i * 32 + 32));
+    if (!constantTimeEqual(fromHex(row.capability_hash), digest) ||
+        row.parent_digest !== toHex(parents.subarray(i * 48, i * 48 + 48)))
+      throw new ApiError(403, "group_order_authority", "Ordering capability rejected.");
+    flags[i] = 1;
+  }
+  return encodeCbor(new Map<number, CborValue>([[1, await sha256(body)], [2, flags]]));
+}
+
 // Ordering is deliberately not authorization. Members authenticate the private
 // MLS Commit and independently verify the resulting roster and consistency.
 export async function handleGroupOrder(env:Env, body:Uint8Array, now:number, advance:boolean):Promise<Uint8Array> {

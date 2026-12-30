@@ -21,7 +21,7 @@ import { decodeCborIntMap } from "./cbor.js";
 import { sha256, toHex } from "./crypto.js";
 import { purgeStaleRowsIfDue } from "./retention.js";
 import { updateMailboxCapability } from "./capabilities.js";
-import { handleGroupOrder } from "./group-order.js";
+import { checkGroupOrders, handleGroupOrder } from "./group-order.js";
 import { handleAuthorizedHistory } from "./archive-authority.js";
 import { handleCallRoute, wakeAccounts } from "./calls.js";
 import { handleInviteCreate, handleInviteResolve, handleInviteRevoke } from "./invites.js";
@@ -351,6 +351,12 @@ export default {
           const session = await requireSession(request, env, nowSec, true, body);
           await chargeSession(session.accountId);
           responseBytes = await handlePackageClaim(env, session, body, nowSec);
+          break;
+        }
+        case "/v1/groups/check": {
+          const session = await requireSession(request, env, nowSec, true, body);
+          await chargeSession(session.accountId, "receive");
+          responseBytes = await checkGroupOrders(env, body);
           break;
         }
         case "/v1/groups/advance":

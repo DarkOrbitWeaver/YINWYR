@@ -59,6 +59,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     internal bool FailAfterStore { get; set; }
     // The witness answers for these accounts with an error, as it does while it is down or behind.
     internal byte[][] WitnessRefuses { get; set; } = [];
+    internal byte[]? RateLimitedPeer { get; set; }
     // Requests to the witness fail once a control record was submitted.
     internal bool WitnessRefusesAfterControl { get; set; }
     internal byte[][] RefusesPutTo { get; set; } = [];
@@ -366,6 +367,19 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 if (upload.Device != session!.Device) return Error(HttpStatusCode.Forbidden, "attachment_owner");
                 uploads.Remove(Hex(fields[1]));
                 return Ok(Map((1, 1L)));
+            case "/v1/groups/check":
+            {
+                if (!GroupOrdering) return Error(HttpStatusCode.ServiceUnavailable, "authority_unavailable");
+                var ids = (byte[])fields[1];
+                var parents = (byte[])fields[3];
+                var flags = new byte[ids.Length / 32];
+                for (int i = 0; i < flags.Length; i++)
+                {
+                    string slot = Convert.ToHexString(ids.AsSpan(i * 32, 32)) + Convert.ToHexString(parents.AsSpan(i * 48, 48));
+                    if (groupOrder.ContainsKey(slot)) flags[i] = 1;
+                }
+                return Ok(Map((1, SHA256.HashData(body)), (2, flags)));
+            }
             case "/v1/groups/read":
             case "/v1/groups/advance":
             {
@@ -405,6 +419,12 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     private HttpResponseMessage Witness(byte[] body)
     {
         var fields = (Dictionary<long, object>)Decode(body);
+        if (RateLimitedPeer is not null && RateLimitedPeer.AsSpan().SequenceEqual((byte[])fields[1]))
+        {
+            var busy = Error(HttpStatusCode.TooManyRequests, "busy");
+            busy.Headers.RetryAfter = new(TimeSpan.FromSeconds(12));
+            return busy;
+        }
         if (!logs.TryGetValue(Hex(fields[1]), out var log)) return Error(HttpStatusCode.NotFound, "not_found");
         if (WitnessRefuses.Any(id => id.AsSpan().SequenceEqual((byte[])fields[1]))) return Error(HttpStatusCode.ServiceUnavailable, "witness_unavailable");
         var chain = ControlChainState.ReplayLog(log);

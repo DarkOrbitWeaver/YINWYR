@@ -9,6 +9,7 @@ namespace Yinwyr.Core.Identity;
 public sealed partial class AccountLifecycle
 {
     private const string MessageTooLong = "This message is too long. Shorten it and try again.";
+    private int nextInboxBatch;
 
     public async Task ListenForInboxWakeAsync(Func<CancellationToken, Task> refresh, CancellationToken ct)
     {
@@ -233,17 +234,66 @@ public sealed partial class AccountLifecycle
             var requested = requestedPeers.Select(Convert.ToHexString).ToHashSet(StringComparer.Ordinal);
             peers = [.. peers.Where(p => requested.Contains(Convert.ToHexString(p)))];
         }
-        foreach (var peer in peers)
+        // Rotate after a throttled pass. Always visit the full list, even if contacts changed.
+        int start = requestedPeers is null && nextInboxBatch < peers.Count ? nextInboxBatch : 0;
+        int completed = 0;
+        var ordered = start == 0 ? peers : peers.Skip(start).Concat(peers.Take(start));
+        foreach (var batch in ordered.Chunk(YinwyrWireClient.MaxOrderChecks))
         {
-            // Leave the remaining chats for the retry. Grant revocations below still run.
             if (busyRetryAfterSeconds.HasValue) break;
-            await TryStepAsync("one conversation", async () =>
+            if (requestedPeers is null) nextInboxBatch = (start + completed) % peers.Count;
+            completed += batch.Length;
+            var ready = new List<DirectInbox>();
+            foreach (var peerId in batch)
             {
-                var (received, pending, sealedPending) =
-                    await ReceiveFromPeerCoreAsync(own, peer, token).ConfigureAwait(false);
-                changed |= received > 0 || pending > 0 || sealedPending;
-            }).ConfigureAwait(false);
+                if (busyRetryAfterSeconds.HasValue) break;
+                await TryStepAsync("one conversation", async () =>
+                {
+                    var inbox = await PrepareDirectInboxAsync(own, peerId, token).ConfigureAwait(false);
+                    changed |= inbox.SealedPending;
+                    if (vault.HasMlsGroupSession(inbox.GroupId)) ready.Add(inbox);
+                }).ConfigureAwait(false);
+            }
+            if (ready.Count == 0 || busyRetryAfterSeconds.HasValue) continue;
+
+            HashSet<string>? emptyParents = null;
+            if (ready.Count > 1)
+            {
+                bool complete = false;
+                await TryStepAsync("direct inbox", async () =>
+                {
+                    // A staged advance owns the parent state. Leave its mail on the relay.
+                    var contexts = ready.Where(x => !vault.HasPendingGroupAdvance(x.GroupId))
+                        .Select(x => new PeerMessagingContext(Convert.ToHexString(x.GroupId), x.GroupId,
+                            x.Peer.Chain, x.Peer.Freshness)).ToArray();
+                    var engine = AttachEngineCallbacks(new MessagingEngine(vault, wire));
+                    var result = await engine.DrainDirectEpochsAsync(own.Chain, contexts, own.Freshness,
+                        DateTimeOffset.UtcNow.ToUnixTimeSeconds(), token).ConfigureAwait(false);
+                    changed |= result.ProcessedCount > 0;
+                    if (result.ExhaustedScanBudget)
+                        throw new InvalidOperationException("Inbox backlog exceeds the safe epoch transition scan budget; retry after draining.");
+                    try { emptyParents = await CheckDirectOrdersAsync(own, ready, token).ConfigureAwait(false); }
+                    catch (GroupOrderingDisabledException)
+                    {
+                        // Only the per-chat path can decide whether this epoch requires ordering.
+                        emptyParents = null;
+                    }
+                    complete = true;
+                }).ConfigureAwait(false);
+                if (!complete) continue;
+            }
+            foreach (var inbox in ready)
+            {
+                if (busyRetryAfterSeconds.HasValue) break;
+                await TryStepAsync("one conversation", async () =>
+                {
+                    var (received, pending, sealedPending) =
+                        await FinishDirectInboxAsync(own, inbox, emptyParents, token).ConfigureAwait(false);
+                    changed |= received > 0 || pending > 0 || sealedPending;
+                }).ConfigureAwait(false);
+            }
         }
+        if (requestedPeers is null && !busyRetryAfterSeconds.HasValue) nextInboxBatch = 0;
         // Due group outbox work drains in the same account-scoped pass as every other
         // outbox, so a group send queued offline retries without reopening the chat.
         // The flush gate makes this safe alongside the UI's immediate-flush trigger.
@@ -262,14 +312,34 @@ public sealed partial class AccountLifecycle
 
     private async Task<(int Received,int Pending,bool PendingSealed)> ReceiveFromPeerCoreAsync(WitnessedDirectory own,byte[] peerId,CancellationToken token)
     {
+        var inbox = await PrepareDirectInboxAsync(own, peerId, token).ConfigureAwait(false);
+        if (!vault.HasMlsGroupSession(inbox.GroupId)) return (0, 0, inbox.SealedPending);
+        return await FinishDirectInboxAsync(own, inbox, null, token).ConfigureAwait(false);
+    }
+
+    private sealed record DirectInbox(byte[] PeerId, WitnessedContact Peer, byte[] GroupId, bool SealedPending);
+
+    private async Task<DirectInbox> PrepareDirectInboxAsync(WitnessedDirectory own, byte[] peerId, CancellationToken token)
+    {
         var peer=await RefreshPeerDirectoryAsync(peerId,token).ConfigureAwait(false);
         EnsureContactProofs(own,peer);
         byte[] gid=PairingCeremony.DeriveCanonicalDirectGroupId(own.Chain.AccountId,peerId,own.Chain.RecoveryGeneration,peer.Chain.RecoveryGeneration);
         string gidHex=Convert.ToHexString(gid);
         bool sealedPending=vault.FailPendingSendsOutside(gidHex,peerId);
         await SendIntroductionAsync(peerId,gid,own,peer,token).ConfigureAwait(false);
-        if(!vault.HasMlsGroupSession(gid))return (0,0,sealedPending);
-        int count=await ReconcileOrderedEpochsAsync(gid,own,peer,token).ConfigureAwait(false);
+        return new DirectInbox(peerId, peer, gid, sealedPending);
+    }
+
+    private async Task<(int Received, int Pending, bool PendingSealed)> FinishDirectInboxAsync(
+        WitnessedDirectory own, DirectInbox inbox, HashSet<string>? emptyParents, CancellationToken token)
+    {
+        var (peerId, peer, gid, sealedPending) = inbox;
+        string gidHex = Convert.ToHexString(gid);
+        // An order change after the shared scan needs a fresh drain before replacing keys.
+        int count = 0;
+        if (emptyParents is null || await ResolveOrderAsync(gid, own, peer, false, token, emptyParents).ConfigureAwait(false)
+            == OrderResult.NeedsDrain)
+            count = await ReconcileOrderedEpochsAsync(gid, own, peer, token).ConfigureAwait(false);
         var engine=AttachEngineCallbacks(new MessagingEngine(vault,wire));
         // Delivery receipts and pending outbound attempts use the same verified per-device grants.
         EnsureContactProofs(own,peer);

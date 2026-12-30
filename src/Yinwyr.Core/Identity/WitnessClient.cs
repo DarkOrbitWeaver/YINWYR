@@ -86,6 +86,10 @@ public sealed class HttpFreshnessWitness : IFreshnessWitness, IDisposable
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/cbor");
 
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        // A rate limit says nothing about the directory head. Don't spend a lookup and ask again.
+        if (resp.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+            throw new ServiceBusyException("Witness busy.", resp.StatusCode,
+                YinwyrWireClient.ReadRetryAfterSeconds(resp.Headers) ?? 10);
         if (!resp.IsSuccessStatusCode) return null;
 
         byte[] body = await ReadBoundedAsync(resp.Content, MaxResponseBytes, ct).ConfigureAwait(false);

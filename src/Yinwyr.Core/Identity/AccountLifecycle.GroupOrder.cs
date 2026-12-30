@@ -50,8 +50,61 @@ public sealed partial class AccountLifecycle
         throw new InvalidOperationException("Additional ordered epochs require reconciliation.");
     }
 
-    private async Task<bool> AdvanceOrderedGroupAsync(byte[] gid,WitnessedDirectory own,WitnessedContact? peer,
-        bool propose,CancellationToken ct)
+    private static void RequireLocalMember(WitnessedDirectory own, StoredAccountState account, MlsGroupSession parent)
+    {
+        if (!own.Chain.AccountId.AsSpan().SequenceEqual(account.AccountId) ||
+            !own.Chain.HeadDigest.AsSpan().SequenceEqual(account.ControlChainHeadDigest) ||
+            !own.Chain.IsAuthorizedMlsLeaf(account.MlsSigningPublicKey, account.OwnDeviceId) ||
+            parent.Tree.GetLeaf(checked((int)parent.OwnLeafIndex)) is not { } ownLeaf ||
+            !ownLeaf.Credential.Identity.AsSpan().SequenceEqual(account.OwnDeviceId) ||
+            !ownLeaf.SignatureKey.AsSpan().SequenceEqual(account.MlsSigningPublicKey))
+            throw new CryptographicException("Local group identity mismatch.");
+    }
+
+    private async Task<HashSet<string>> CheckDirectOrdersAsync(WitnessedDirectory own, List<DirectInbox> ready, CancellationToken ct)
+    {
+        var slots = new List<GroupOrderSlot>(ready.Count);
+        try
+        {
+            await vault.MessagingGate.WaitAsync(ct).ConfigureAwait(false);
+            StoredAccountState? account = null;
+            try
+            {
+                account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account unavailable.");
+                foreach (var inbox in ready)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    EnsureContactProofs(own, inbox.Peer);
+                    using var group = vault.LoadMlsGroupSession(inbox.GroupId);
+                    if (group is null) continue;
+                    RequireLocalMember(own, account, group);
+                    slots.Add(group.DeriveOrderSlot());
+                }
+            }
+            finally
+            {
+                if (account is not null) ClearAccountSecrets(account);
+                vault.MessagingGate.Release();
+            }
+
+            var empty = new HashSet<string>(StringComparer.Ordinal);
+            if (slots.Count == 0) return empty;
+            byte[] flags = await wire.CheckGroupOrdersAsync(slots, ct).ConfigureAwait(false);
+            for (int i = 0; i < slots.Count; i++)
+                if (flags[i] == 0) empty.Add(Convert.ToHexString(slots[i].ParentDigest));
+            return empty;
+        }
+        finally { foreach (var slot in slots) slot.Dispose(); }
+    }
+
+    private enum OrderResult { Unchanged, NeedsDrain, Advanced }
+
+    private async Task<bool> AdvanceOrderedGroupAsync(byte[] gid, WitnessedDirectory own, WitnessedContact? peer,
+        bool propose, CancellationToken ct) =>
+        await ResolveOrderAsync(gid, own, peer, propose, ct).ConfigureAwait(false) == OrderResult.Advanced;
+
+    private async Task<OrderResult> ResolveOrderAsync(byte[] gid, WitnessedDirectory own, WitnessedContact? peer,
+        bool propose, CancellationToken ct, HashSet<string>? emptyParents = null)
     {
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if(!own.OwnDeviceActive||!own.Freshness.IsCurrentFor(own.Chain,now)||
@@ -64,18 +117,12 @@ public sealed partial class AccountLifecycle
             if(parent is null)
             {
                 if(propose)throw new InvalidOperationException("Group has not been established.");
-                return false;
+                return OrderResult.Unchanged;
             }
             var account=vault.LoadAccountState()??throw new InvalidOperationException("Account unavailable.");
             try
             {
-                if(!own.Chain.AccountId.AsSpan().SequenceEqual(account.AccountId)||
-                    !own.Chain.HeadDigest.AsSpan().SequenceEqual(account.ControlChainHeadDigest)||
-                    !own.Chain.IsAuthorizedMlsLeaf(account.MlsSigningPublicKey,account.OwnDeviceId)||
-                    parent.Tree.GetLeaf(checked((int)parent.OwnLeafIndex)) is not { } ownLeaf||
-                    !ownLeaf.Credential.Identity.AsSpan().SequenceEqual(account.OwnDeviceId)||
-                    !ownLeaf.SignatureKey.AsSpan().SequenceEqual(account.MlsSigningPublicKey))
-                    throw new CryptographicException("Local group identity mismatch.");
+                RequireLocalMember(own, account, parent);
                 bool Authorized(MlsLeafNode leaf,uint _)=>own.Chain.IsAuthorizedMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity)||
                     (peer?.Chain.IsAuthorizedMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity)??false);
                 // A device that was away takes every step in order, and a step can hold devices that were removed since.
@@ -96,14 +143,19 @@ public sealed partial class AccountLifecycle
                     !pending.ParentDigest.AsSpan().SequenceEqual(slot.ParentDigest)))
                     throw new CryptographicException("Pending group transition has a different parent.");
                 OrderedCommit? winner;
-                try { winner=await wire.ReadGroupOrderAsync(slot,ct).ConfigureAwait(false); }
+                try
+                {
+                    if (emptyParents is null) winner = await wire.ReadGroupOrderAsync(slot,ct).ConfigureAwait(false);
+                    else if (emptyParents.Contains(Convert.ToHexString(slot.ParentDigest))) winner = null;
+                    else return OrderResult.NeedsDrain;
+                }
                 catch(GroupOrderingDisabledException) when(!propose && pending is null && parent.GroupContext.Epoch==1)
                 {
                     // Ordering has never been used for this conversation (fresh
                     // epoch 1, nothing staged), so direct sends proceed without
                     // it. Once ordering has been on, a disabled route stays an
                     // honest error instead of looking like "no transition".
-                    return false;
+                    return OrderResult.Unchanged;
                 }
                 OrderedCommit? localCandidate=pending?.Candidate;
                 MlsCommitResult? generated=null;
@@ -114,7 +166,8 @@ public sealed partial class AccountLifecycle
                         // Nothing can be sent while a removed device is in the group, so either side takes it out as soon
                         // as it notices. A staged commit is offered again, because the answer to it may have been lost.
                         var (proposals,staying)=SplitLeaves(parent,Authorized);
-                        if(!propose && pending is null && (proposals.Count==0||!staying.SetEquals(expected)))return false;
+                        if(!propose && pending is null && (proposals.Count==0||!staying.SetEquals(expected)))return OrderResult.Unchanged;
+                        if (emptyParents is not null) return OrderResult.NeedsDrain;
                         // The device list may have changed since; the next step then corrects this one.
                         if(pending is null)
                         {
@@ -183,7 +236,7 @@ public sealed partial class AccountLifecycle
                             allowPreviousReceiveRetention:peer is not null &&
                                 Enumerable.Range(0,parent.Tree.LeafCount).Select(parent.Tree.GetLeaf).All(leaf=>
                                     leaf is null || next.TryFindLeafForDevice(leaf.Credential.Identity,out uint _)));
-                        return true;
+                        return OrderResult.Advanced;
                     }
                     finally{if(next is not null&&!ReferenceEquals(next,generated?.NextSession))next.Dispose();}
                 }

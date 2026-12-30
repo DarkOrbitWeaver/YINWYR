@@ -16,6 +16,49 @@ public sealed class GroupOrderingDisabledException()
 
 public sealed partial class YinwyrWireClient
 {
+    internal const int MaxOrderChecks = 32;
+
+    internal async Task<byte[]> CheckGroupOrdersAsync(IReadOnlyList<GroupOrderSlot> slots, CancellationToken ct)
+    {
+        if (slots.Count is < 1 or > MaxOrderChecks) throw new ArgumentOutOfRangeException(nameof(slots));
+        RequireLinkedSession();
+        using var writer = new CborCanonicalWriter();
+        writer.WriteMapHeader(3);
+        writer.WriteInt(1);
+        writer.WriteBytes(slots.SelectMany(slot => slot.Id).ToArray());
+        writer.WriteInt(2);
+        byte[] capabilities = slots.SelectMany(slot => slot.Capability).ToArray();
+        try { writer.WriteBytes(capabilities); }
+        finally { CryptographicOperations.ZeroMemory(capabilities); }
+        writer.WriteInt(3);
+        writer.WriteBytes(slots.SelectMany(slot => slot.ParentDigest).ToArray());
+        byte[] body = writer.ToArray();
+        try
+        {
+            using var request = BuildCborPost("/v1/groups/check", body, includeSession: true);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            await ThrowIfAuthFailureAsync(response, ct).ConfigureAwait(false);
+            byte[] reply = await ReadBoundedBytesAsync(response.Content, 4096, ct).ConfigureAwait(false);
+            if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
+            {
+                if (ReadServiceErrorCode(reply) == "authority_unavailable") throw new GroupOrderingDisabledException();
+                throw new ServiceBusyException("Group ordering unavailable.", response.StatusCode, ReadRetryAfterSeconds(response.Headers));
+            }
+            if (response.StatusCode != HttpStatusCode.OK)
+                throw new HttpRequestException("Order check failed.", null, response.StatusCode);
+            var reader = new CborCanonicalReader(reply);
+            if (reader.ReadMapHeader(2) != 2 || reader.ReadInt32() != 1 ||
+                !reader.ReadBytes(32).SequenceEqual(SHA256.HashData(body)) || reader.ReadInt32() != 2)
+                throw new InvalidDataException("Order check does not match the request.");
+            byte[] flags = reader.ReadBytes(MaxOrderChecks).ToArray();
+            reader.EnsureConsumed();
+            if (flags.Length != slots.Count || flags.Any(value => value > 1))
+                throw new InvalidDataException("Invalid order flags.");
+            return flags;
+        }
+        finally { CryptographicOperations.ZeroMemory(body); }
+    }
+
     internal Task<OrderedCommit?> ReadGroupOrderAsync(GroupOrderSlot slot,CancellationToken ct) =>
         AccessGroupOrderAsync(slot,null,ct);
 
