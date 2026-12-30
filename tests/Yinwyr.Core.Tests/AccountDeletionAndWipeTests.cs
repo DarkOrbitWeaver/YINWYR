@@ -59,6 +59,37 @@ public sealed class AccountDeletionAndWipeTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EnrollmentPrivacySurvivesReopen(bool restricted)
+    {
+        var dir = Directory.CreateTempSubdirectory("yinwyr-enrollment-");
+        string path = Path.Combine(dir.FullName, "vault.db");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                vault.SetEnrollmentPrivacy(!restricted);
+                vault.SetEnrollmentPrivacy(restricted);
+            }
+            using var reopened = EncryptedVault.OpenExisting(path, key);
+            var state = reopened.ReadPrivacyPreferences();
+            Assert.Equal(restricted, state.ProtectScreenContent);
+            Assert.Equal(restricted, state.VerifyDownloads);
+            Assert.Equal(!restricted, state.ShowTypingIndicators);
+            Assert.False(state.ShowGroupTypingIndicators);
+            Assert.True(state.CleanMediaMetadata);
+            Assert.Equal(restricted ? OnlineStatusVisibility.Nobody : OnlineStatusVisibility.FriendsOnly, state.OnlineStatusVisibility);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            dir.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void LockScreenAccountNameDefaultsOffAndPersistsAcrossReopen()
     {

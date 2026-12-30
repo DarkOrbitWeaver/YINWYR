@@ -79,6 +79,11 @@ internal sealed class SwipeDismissal
         var delta = e.GetPosition(null) - start;
         double along = vertical ? delta.Y : delta.X;
         double across = Math.Abs(vertical ? delta.X : delta.Y);
+        if (!dragging && (along < -8 || (across >= 8 && across > Math.Abs(along) * 1.2)))
+        {
+            pointer = null;
+            return;
+        }
         if (!dragging && (along < 8 || along < across * 1.2 || !Take())) return;
         if (e.Timestamp > lastTime)
         {

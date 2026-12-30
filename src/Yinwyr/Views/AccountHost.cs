@@ -527,7 +527,7 @@ public sealed partial class AccountHost : UserControl
     }
 
     private void ShowEnrollment(string initialHandle = "", string initialDisplayName = "", bool initialNameEdited = false,
-        bool retryTakenHandle = false)
+        bool retryTakenHandle = false, bool? restrictActivity = null)
     {
         if (stopped || stopping || (!retryTakenHandle && operation is not null) || locking is not null || !CanEnroll()) return;
         string savedHandle = initialHandle;
@@ -707,10 +707,38 @@ public sealed partial class AccountHost : UserControl
             Grid.SetColumn(shuffle, 1);
             nameRow.Children.Add(shuffle);
 
-            var hint = Note("Letters, numbers, spaces, or up to 3 emojis.");
-            hint.FontSize = 12.5;
             var error = ErrorNote();
             var create = Primary("Create account");
+            RadioButton PrivacyChoice(string label, string detail)
+            {
+                var title = Note(label);
+                title.Foreground = Palette.Primary;
+                title.FontWeight = FontWeight.SemiBold;
+                var choice = new RadioButton
+                {
+                    GroupName = "SignupPrivacy",
+                    MinHeight = 48,
+                    Content = new StackPanel { Children = { title, Note(detail) } }
+                };
+                AutomationProperties.SetName(choice, label);
+                AutomationProperties.SetHelpText(choice, detail);
+                return choice;
+            }
+
+            var normal = PrivacyChoice("Normal user", "Friends see when you're online.");
+            var careful = PrivacyChoice("High risk user", "Hide online status and typing.");
+            normal.IsChecked = restrictActivity == false;
+            careful.IsChecked = restrictActivity == true;
+            create.IsEnabled = restrictActivity.HasValue;
+            normal.IsCheckedChanged += (_, _) => ChoosePrivacy(normal, false);
+            careful.IsCheckedChanged += (_, _) => ChoosePrivacy(careful, true);
+
+            void ChoosePrivacy(RadioButton choice, bool restricted)
+            {
+                if (choice.IsChecked != true) return;
+                restrictActivity = restricted;
+                create.IsEnabled = true;
+            }
             var back = Link("Back");
 
             shuffle.Click += (_, _) =>
@@ -730,6 +758,8 @@ public sealed partial class AccountHost : UserControl
                     name.Focus();
                     return;
                 }
+                if (restrictActivity is not bool restricted || !create.IsEnabled) return;
+                create.IsEnabled = false;
                 string handleValue = savedHandle;
                 string secret = savedPassword;
                 bool nameEdited = displayNameEdited || !string.Equals(displayName, savedDisplayName, StringComparison.Ordinal);
@@ -738,7 +768,7 @@ public sealed partial class AccountHost : UserControl
                 savedDisplayName = "";
                 name.Text = "";
                 ClearLinkPage();
-                Begin(ct => EnrollAsync(handleValue, displayName, secret, nameEdited, ct));
+                Begin(ct => EnrollAsync(handleValue, displayName, secret, nameEdited, restricted, ct));
             }
 
             clearLinkPage = () => { name.Text = ""; ClearSecrets(); };
@@ -755,8 +785,8 @@ public sealed partial class AccountHost : UserControl
             back.Click += (_, _) => enrollmentBack?.Invoke();
             name.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Submit(); e.Handled = true; } };
 
-            Content = Page("Pick your display name", "Step 3 of 3",
-                nameRow, hint, error, create, back);
+            Content = Page("Name and privacy", "Step 3 of 3",
+                nameRow, normal, careful, error, create, back);
             Touch();
             FocusEntryPage(() => { name.Focus(); name.SelectAll(); });
         }
@@ -1046,7 +1076,7 @@ public sealed partial class AccountHost : UserControl
             UnauthorizedAccessException or HttpRequestException or ArgumentException or InvalidDataException or
             Microsoft.Data.Sqlite.SqliteException;
 
-    private async Task EnrollAsync(string handle, string name, string password, bool nameEdited, CancellationToken ct)
+    private async Task EnrollAsync(string handle, string name, string password, bool nameEdited, bool restrictActivity, CancellationToken ct)
     {
         if (!CanEnroll() || origin is null) throw new CryptographicException("Enrollment is unavailable.");
         if (vault is null)
@@ -1056,6 +1086,8 @@ public sealed partial class AccountHost : UserControl
         }
         ct.ThrowIfCancellationRequested();
         if (vault.HasAccount()) throw new InvalidOperationException("Account already exists.");
+        if (vault.HasPendingDeviceLink()) throw new InvalidOperationException("Device linking is pending.");
+        vault.SetEnrollmentPrivacy(restrictActivity);
         lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
         string label = OperatingSystem.IsAndroid() ? "Android" : "Windows";
         try { await lifecycle.RegisterAsync(handle, name, label, password, AdminProtector(), ConfirmRecoveryAsync, ct); }
@@ -1063,7 +1095,7 @@ public sealed partial class AccountHost : UserControl
         {
             ct.ThrowIfCancellationRequested();
             if (CanEnroll() && !vault.HasAccount() && !vault.HasPendingDeviceLink())
-                ShowEnrollment(handle, name, nameEdited, retryTakenHandle: true);
+                ShowEnrollment(handle, name, nameEdited, retryTakenHandle: true, restrictActivity: restrictActivity);
             else
                 await ReturnToEntryAsync("Couldn't finish creating the account.");
             return;
@@ -2255,6 +2287,7 @@ public sealed partial class AccountHost : UserControl
         UiTextScale.Apply(stack, UiTextScale.Current);
         return new ScrollViewer
         {
+            Background = Palette.Canvas,
             Content = stack,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
         };

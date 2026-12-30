@@ -930,7 +930,11 @@ public sealed partial class AppShellView : UserControl
             ClipToBounds = OperatingSystem.IsAndroid(),
             Child = listGrid
         };
-        if (OperatingSystem.IsAndroid()) BindRootTabSwipe();
+        if (OperatingSystem.IsAndroid())
+        {
+            BindRootTabSwipe();
+            BindChatSwipeBack();
+        }
 
         // Empty detail surface
         emptyDetailTitle = new TextBlock
@@ -2917,7 +2921,7 @@ public sealed partial class AppShellView : UserControl
         muteItem.Click += (_, _) => ToggleMute(c.Id);
         var archiveItem = ActionItem(c.IsArchived ? "Unarchive chat" : "Archive chat", c.IsArchived ? Icons.Unarchive : Icons.Archive);
         archiveItem.Click += (_, _) => ToggleArchive(c.Id);
-        var detailsItem = ActionItem("Contact details", Icons.User);
+        var detailsItem = ActionItem(c.IsGroup ? "Group details" : "Contact details", Icons.User);
         detailsItem.Click += (_, _) => OpenConversationProfile(c.Id);
         var deleteItem = ActionItem("Delete chat", Icons.Trash);
         deleteItem.Classes.Add("danger");

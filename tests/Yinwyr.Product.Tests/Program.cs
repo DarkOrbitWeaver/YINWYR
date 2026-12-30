@@ -308,11 +308,11 @@ internal static partial class Program
         double Shift() => (bubble.RenderTransform as Avalonia.Media.TranslateTransform)?.X ?? 0;
         var swipe = new Finger(window);
         swipe.Press(at);
-        swipe.Move(at + new Vector(30, 0), 40);
-        swipe.Move(at + new Vector(80, 0), 80);
+        swipe.Move(at - new Vector(30, 0), 40);
+        swipe.Move(at - new Vector(80, 0), 80);
         double held = Shift();
-        swipe.Release(at + new Vector(80, 0), 100);
-        Require(held > 40, "The bubble follows a reply swipe.");
+        swipe.Release(at - new Vector(80, 0), 100);
+        Require(held < -40, "The bubble follows a reply swipe.");
         await SettleAsync(window);
         Require(Shift() == 0 && pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
             AutomationProperties.GetName(b) == "Cancel reply"), "The reply swipe returns to rest and starts a reply.");
@@ -2205,9 +2205,18 @@ internal static partial class Program
             await ClickAsync("Continue");
             await EnterPasswordAsync();
             Require(Field("Display name").Text == "John Smith", "Enrollment suggests a name from the accepted username.");
+            RadioButton PrivacyChoice(string label) => host.GetVisualDescendants().OfType<RadioButton>()
+                .Single(button => AutomationProperties.GetName(button) == label);
+            Require(PrivacyChoice("Normal user").IsChecked != true && PrivacyChoice("High risk user").IsChecked != true,
+                "Signup requires an explicit privacy choice.");
+            PrivacyChoice("High risk user").IsChecked = true;
             await ClickAsync("Suggest another name");
             Require(Field("Display name").Text == "Mr. Smith", "Shuffle can use the title in the username.");
             Capture(window, captures, "enrollment-name-suggestion.png");
+            UiTheme.Apply(UiTheme.Snow);
+            await SettleAsync(window);
+            Capture(window, captures, "enrollment-snow.png");
+            UiTheme.Apply(UiTheme.Obsidian);
 
             Field("Display name").Text = "Nadia";
             await ClickAsync("Back");
@@ -2228,6 +2237,7 @@ internal static partial class Program
             Require(string.IsNullOrEmpty(Field("Password").Text), "Retrying enrollment starts with an empty password field.");
             await EnterPasswordAsync();
             Require(Field("Display name").Text == "Nadia", "Retrying enrollment preserves a manually chosen display name.");
+            Require(PrivacyChoice("High risk user").IsChecked == true, "A username conflict keeps the privacy choice.");
 
             bool ShowsConflict() => host.GetVisualDescendants().OfType<TextBlock>().Any(text =>
                 text.IsEffectivelyVisible && text.Text == "That username is taken. Choose another.");

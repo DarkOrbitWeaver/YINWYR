@@ -59,6 +59,29 @@ public sealed partial class EncryptedVault
             row.GetInt32(6) != 0, row.GetInt32(7) != 0, onlineVis, row.GetInt32(9) != 0, row.GetInt32(10) != 0);
     });
 
+    public void SetEnrollmentPrivacy(bool restrictActivity) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        // Persist individual controls only. Never store a risk category or replace a lock.
+        cmd.CommandText = """
+            INSERT INTO local_privacy(id, lock_mode, screen_protection, verify_downloads,
+                online_status_visibility, show_typing_indicators, show_group_typing_indicators)
+            VALUES(1, 0, $protect, $protect, $visibility, $typing, 0)
+            ON CONFLICT(id) DO UPDATE SET
+                screen_protection=excluded.screen_protection,
+                verify_downloads=excluded.verify_downloads,
+                online_status_visibility=excluded.online_status_visibility,
+                show_typing_indicators=excluded.show_typing_indicators,
+                show_group_typing_indicators=0;
+            """;
+        cmd.Parameters.AddWithValue("$protect", restrictActivity ? 1 : 0);
+        cmd.Parameters.AddWithValue("$typing", restrictActivity ? 0 : 1);
+        cmd.Parameters.AddWithValue("$visibility", (int)(restrictActivity
+            ? OnlineStatusVisibility.Nobody : OnlineStatusVisibility.FriendsOnly));
+        cmd.ExecuteNonQuery();
+    });
+
     public void SetPinLock(string pin)
     {
         var check = LocalCodePolicy.Validate(pin);

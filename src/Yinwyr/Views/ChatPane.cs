@@ -2837,6 +2837,8 @@ internal sealed partial class ChatPane : UserControl
         if (current?.Id == chatId) { UpdateReplyBar(); UpdateSendButtonState(); }
     }
 
+    internal bool CanSwipeBack => selectedMessages.Count == 0 && !workspaceBusy && !IsEditingMessage;
+
     private void AttachReplySwipe(Grid row, Border bubble, MessageEntry message)
     {
         const double LockSlop = 10;
@@ -2858,8 +2860,8 @@ internal sealed partial class ChatPane : UserControl
         {
             Width = 30, Height = 30, CornerRadius = new CornerRadius(15),
             Background = Palette.Raised, BorderBrush = Palette.Divider, BorderThickness = new Thickness(1),
-            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(4, 0, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 4, 0),
             Opacity = 0,
             IsHitTestVisible = false,
             RenderTransform = replyScale,
@@ -2913,7 +2915,7 @@ internal sealed partial class ChatPane : UserControl
         void Settle()
         {
             DetachScrollGuard();
-            bool moved = shift.X > 0.5;
+            bool moved = shift.X < -0.5;
             pointer = null;
             horizontal = false;
             distance = 0;
@@ -2952,9 +2954,9 @@ internal sealed partial class ChatPane : UserControl
             var delta = e.GetPosition(this) - start;
             if (!horizontal)
             {
-                if (delta.X < -LockSlop) { Snap(); return; }
+                if (delta.X > LockSlop) { Snap(); return; }
                 if (Math.Abs(delta.Y) >= LockSlop && Math.Abs(delta.Y) > Math.Abs(delta.X) * 1.15) { Snap(); return; }
-                if (delta.X < LockSlop || delta.X < Math.Abs(delta.Y) * 1.05) return;
+                if (-delta.X < LockSlop || -delta.X < Math.Abs(delta.Y) * 1.05) return;
                 horizontal = true;
                 e.Pointer.Capture(row);
                 AttachScrollGuard();
@@ -2963,12 +2965,12 @@ internal sealed partial class ChatPane : UserControl
                 if (bubble is MessageBubble mb && mb.PressOverlay is { } overlay)
                     overlay.IsVisible = false;
             }
-            distance = Math.Max(0, delta.X);
+            distance = Math.Max(0, -delta.X);
             double visualShift = distance <= TriggerDistance
                 ? distance
                 : Math.Min(MaxVisualShift, TriggerDistance + (distance - TriggerDistance) * 0.25);
             shift.Transitions = null;
-            shift.X = visualShift;
+            shift.X = -visualShift;
             UpdateReplyIndicator(visualShift);
             e.Handled = true;
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
@@ -2976,7 +2978,7 @@ internal sealed partial class ChatPane : UserControl
         {
             if (pointer != e.Pointer) return;
             var releasedDelta = e.GetPosition(this) - start;
-            double released = Math.Max(0, releasedDelta.X);
+            double released = Math.Max(0, -releasedDelta.X);
             bool activate = horizontal && released >= TriggerDistance;
             bool captured = horizontal;
             if (captured)

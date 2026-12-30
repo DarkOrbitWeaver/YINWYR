@@ -157,7 +157,7 @@ public sealed partial class AppShellView
                     () => ToggleMute(chatId), StillPresent),
                 new(chat.IsArchived ? "Unarchive chat" : "Archive chat", chat.IsArchived ? Icons.Unarchive : Icons.Archive,
                     () => ToggleArchive(chatId), StillPresent),
-                new("Contact details", Icons.User, () => OpenConversationProfile(chatId), StillPresent),
+                new(chat.IsGroup ? "Group details" : "Contact details", Icons.User, () => OpenConversationProfile(chatId), StillPresent),
                 new("Delete chat", Icons.Trash, () => ConfirmDeleteChat(chat), StillPresent, Destructive: true)
             ];
             if (chat.UnreadCount > 0)
@@ -295,6 +295,16 @@ public sealed partial class AppShellView
             top.RequestAnimationFrame(Frame);
         }
         top.RequestAnimationFrame(Frame);
+    }
+
+    internal void BindChatSwipeBack()
+    {
+        bool CanLeave() => Compact && compactDetailOpen && ChatVisible && chatPane.CanSwipeBack &&
+            !inspectorOpen && !sheetScrim.IsVisible && !sharedScrim.IsVisible && !workspaceBusy;
+        _ = new SwipeDismissal(chatPane, chatPane, vertical: false, MotionPrefs.DialogOut(false),
+            e => CanLeave() && !StartsOnInput(e),
+            (distance, speed) => HorizontalSwipePager.ShouldCommitSwipe(distance, 0, speed, Bounds.Width),
+            () => { if (CanLeave()) Back(); }, () => MotionReduced);
     }
 
     internal void BindRootTabSwipe()
