@@ -206,6 +206,7 @@ public sealed partial class AppShellView : UserControl
     public event Action? LinkDeviceRequested;
     public event Action? JoinOwnerGroupRequested;
     public event Action<string>? RevokeDeviceRequested;
+    public event Action? RevokeAllDevicesRequested;
     public event Action<string>? ChatDevicesRequested;
     public event Action<string>? CompareCodesRequested;
     public event Action<string,string,string,string?,long>? SendTextRequested;
@@ -1309,6 +1310,7 @@ public sealed partial class AppShellView : UserControl
         settingsPane.LinkDeviceRequested += () => LinkDeviceRequested?.Invoke();
         settingsPane.JoinOwnerGroupRequested += () => JoinOwnerGroupRequested?.Invoke();
         settingsPane.RevokeDeviceRequested += id => RevokeDeviceRequested?.Invoke(id);
+        settingsPane.RevokeAllDevicesRequested += () => RevokeAllDevicesRequested?.Invoke();
         settingsPane.UnblockContactRequested += ConfirmUnblockContact;
         settingsPane.PreferencesChanged += ApplyAppearance;
         settingsPane.ChatWallpaperRequested += ShowChatWallpaperPicker;

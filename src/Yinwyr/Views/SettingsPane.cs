@@ -157,6 +157,7 @@ internal sealed class SettingsPane : UserControl
     public event Action? LinkDeviceRequested;
     public event Action? JoinOwnerGroupRequested;
     public event Action<string>? RevokeDeviceRequested;
+    public event Action? RevokeAllDevicesRequested;
     public event Action<string>? UnblockContactRequested;
 
     public event Action? BackRequested;
@@ -828,6 +829,9 @@ internal sealed class SettingsPane : UserControl
 
         bool canManage = AccountAvailability.CanLinkDevices && serviceAuthenticated &&
             snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice);
+        var otherDevices = snapshot.Devices.Where(d => !d.IsCurrentDevice).ToList();
+        var revokeAll = IconActionButton("Revoke all other devices", Icons.ShieldAlert, () => RevokeAllDevicesRequested?.Invoke(), danger: true);
+        if (!canManage || !AccountAvailability.CanSendMessages || otherDevices.All(d => d.PendingRemoval)) revokeAll.IsEnabled = false;
         if (snapshot.Devices.Count == 0)
             list.Children.Add(Note("No linked devices"));
         foreach (var d in snapshot.Devices.OrderByDescending(d => d.IsCurrentDevice))
@@ -928,6 +932,12 @@ internal sealed class SettingsPane : UserControl
         {
             list.Children.Add(IconActionButton("Finish linking this device", Icons.Devices, () => JoinOwnerGroupRequested?.Invoke()));
         }
+
+        list.Children.Add(revokeAll);
+        if (canManage && AccountAvailability.CanSendMessages)
+            list.Children.Add(Note("Removes every other device from this account. This device stays linked. Use it if a device was lost or compromised."));
+        else if (otherDevices.Count > 0 && otherDevices.Any(d => !d.PendingRemoval))
+            list.Children.Add(Note("Sign in on the approving device to remove other devices."));
 
         body.Children.Add(list);
     }

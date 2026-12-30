@@ -9,6 +9,31 @@ public sealed record WitnessedDirectory(ControlChainState Chain, FreshnessDecisi
 
 public sealed record WitnessedDeviceApproval(byte[] AdmissionDigest, byte[] ApprovalReturn, WitnessedDirectory Directory);
 
+// A revoke-all that stopped partway. Removals already confirmed stay removed;
+// the counts here are what a fresh directory check reported.
+public sealed class PartialDeviceRevocationException : InvalidOperationException
+{
+    public PartialDeviceRevocationException(int removedCount, int totalCount, int remainingCount,
+        bool rosterChanged, Exception? innerException = null)
+        : base(remainingCount < 0
+            ? "Couldn't confirm removal. Check your devices, then try again."
+            : rosterChanged
+                ? $"Removed {removedCount} of {totalCount} other devices. The device list changed, so removal stopped. Review your devices before trying again."
+                : $"Removed {removedCount} of {totalCount} other devices. {remainingCount} still linked.", innerException)
+    {
+        RemovedCount = removedCount;
+        TotalCount = totalCount;
+        RemainingCount = remainingCount;
+        RosterChanged = rosterChanged;
+    }
+
+    public int RemovedCount { get; }
+    public int TotalCount { get; }
+    // -1 means the outcome could not be confirmed, so no count is claimed.
+    public int RemainingCount { get; }
+    public bool RosterChanged { get; }
+}
+
 public sealed partial class AccountLifecycle
 {
     public Task<byte[]> LookupAccountIdAsync(string rawHandle, CancellationToken ct = default) => RunAsync(async token =>
@@ -118,63 +143,70 @@ public sealed partial class AccountLifecycle
     {
         if (deviceId.Length != 16) throw new ArgumentException("Invalid device identity.", nameof(deviceId));
         byte[] target = deviceId.ToArray();
-        return RunAsync(async token =>
+        return RunAsync(token => RevokeDeviceCoreAsync(target, adminProtector, null, token), ct);
+    }
+
+    private async Task<WitnessedDirectory> RevokeDeviceCoreAsync(byte[] target,
+        IVaultKeyProtector adminProtector, byte[]? adminSeed, CancellationToken token)
+    {
+        var checkpoint = vault.ReadDirectoryCheckpoint();
+        if (checkpoint.DeviceId.AsSpan().SequenceEqual(target))
+            throw new InvalidOperationException("This action cannot revoke the approving installation itself.");
+        var pending = vault.LoadPendingRevocation(target);
+        if (pending is not null)
         {
-            var checkpoint = vault.ReadDirectoryCheckpoint();
-            if (checkpoint.DeviceId.AsSpan().SequenceEqual(target))
-                throw new InvalidOperationException("This action cannot revoke the approving installation itself.");
-            var pending = vault.LoadPendingRevocation(target);
-            if (pending is not null)
+            var current = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+            if (!current.OwnDeviceActive || !current.Freshness.IsCurrentFor(current.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                throw new CryptographicException("Current device authority is unavailable.");
+            var log = vault.LoadControlLog();
+            if (log.Any(r => r.AsSpan().SequenceEqual(pending)) ||
+                !current.Chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(target)))
             {
-                var current = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-                if (!current.OwnDeviceActive || !current.Freshness.IsCurrentFor(current.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
-                    throw new CryptographicException("Current device authority is unavailable.");
-                var log = vault.LoadControlLog();
-                if (log.Any(r => r.AsSpan().SequenceEqual(pending)) ||
-                    !current.Chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(target)))
-                {
-                    vault.DiscardPendingRevocation(target);
-                    return current;
-                }
-                if (SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-                    throw new InvalidOperationException("Sign in before retrying removal.");
-                var candidate = ControlChainState.ReplayLog(log);
-                if (!candidate.HeadDigest.AsSpan().SequenceEqual(current.Chain.HeadDigest) ||
-                    !Encoding.CoseControl.TryExtractUnverifiedPayload(pending, out _, out _, out byte[] raw, out _) ||
-                    !ControlRecordCodec.TryDecodePayload(raw, out var removal) ||
-                    removal.Operation != ControlRecordType.RevokeDevice || removal.RevokedDeviceId is null ||
-                    !removal.RevokedDeviceId.AsSpan().SequenceEqual(target) ||
-                    !removal.AccountId.AsSpan().SequenceEqual(candidate.AccountId))
-                    throw new CryptographicException("Pending removal does not match this device.");
-                if (removal.PreviousDigest.AsSpan().SequenceEqual(candidate.HeadDigest))
-                {
-                    candidate.ApplySuccessor(pending);
-                    token.ThrowIfCancellationRequested();
-                    if (!current.Freshness.IsCurrentFor(current.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
-                        throw new CryptographicException("Control proof expired before submission.");
-                    await wire.SubmitControlRecordAsync(current.Chain.AccountId, current.Chain.HeadDigest, pending, token).ConfigureAwait(false);
-                    var confirmed = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-                    if (confirmed.Chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(target)))
-                        throw new CryptographicException("Device removal was not confirmed.");
-                    vault.DiscardPendingRevocation(target);
-                    return confirmed;
-                }
-                // Replace only a removal whose predecessor is in the witnessed history.
-                bool superseded = removal.RecoveryGeneration < candidate.RecoveryGeneration ||
-                    removal.RecoveryGeneration == candidate.RecoveryGeneration && removal.Sequence <= candidate.Sequence;
-                if (!superseded || !log.Any(record => SHA384.HashData(record).AsSpan().SequenceEqual(removal.PreviousDigest)))
-                    throw new CryptographicException("Pending removal has an unrecognized predecessor.");
                 vault.DiscardPendingRevocation(target);
+                return current;
             }
-            var updated = await PublishAdminActionAsync(adminProtector, (chain, now) =>
-                new ControlPayload(ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.RevokeDevice,
-                    chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence + 1), chain.HeadDigest,
-                    chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
-                    null, target, null, null, null, null, null, now), token,
-                (_, record, _) => vault.SavePendingRevocation(target, record)).ConfigureAwait(false);
+            if (SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                throw new InvalidOperationException("Sign in before retrying removal.");
+            var candidate = ControlChainState.ReplayLog(log);
+            if (!candidate.HeadDigest.AsSpan().SequenceEqual(current.Chain.HeadDigest) ||
+                !Encoding.CoseControl.TryExtractUnverifiedPayload(pending, out _, out _, out byte[] raw, out _) ||
+                !ControlRecordCodec.TryDecodePayload(raw, out var removal) ||
+                removal.Operation != ControlRecordType.RevokeDevice || removal.RevokedDeviceId is null ||
+                !removal.RevokedDeviceId.AsSpan().SequenceEqual(target) ||
+                !removal.AccountId.AsSpan().SequenceEqual(candidate.AccountId))
+                throw new CryptographicException("Pending removal does not match this device.");
+            if (removal.PreviousDigest.AsSpan().SequenceEqual(candidate.HeadDigest))
+            {
+                candidate.ApplySuccessor(pending);
+                token.ThrowIfCancellationRequested();
+                if (!current.Freshness.IsCurrentFor(current.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                    throw new CryptographicException("Control proof expired before submission.");
+                await wire.SubmitControlRecordAsync(current.Chain.AccountId, current.Chain.HeadDigest, pending, token).ConfigureAwait(false);
+                var confirmed = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+                if (confirmed.Chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(target)))
+                    throw new CryptographicException("Device removal was not confirmed.");
+                vault.DiscardPendingRevocation(target);
+                return confirmed;
+            }
+            // Replace only a removal whose predecessor is in the witnessed history.
+            bool superseded = removal.RecoveryGeneration < candidate.RecoveryGeneration ||
+                removal.RecoveryGeneration == candidate.RecoveryGeneration && removal.Sequence <= candidate.Sequence;
+            if (!superseded || !log.Any(record => SHA384.HashData(record).AsSpan().SequenceEqual(removal.PreviousDigest)))
+                throw new CryptographicException("Pending removal has an unrecognized predecessor.");
             vault.DiscardPendingRevocation(target);
-            return updated;
-        }, ct);
+        }
+        ControlPayload CreateRemoval(ControlChainState chain, long now) => new ControlPayload(
+            ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.RevokeDevice,
+            chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence + 1), chain.HeadDigest,
+            chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
+            null, target, null, null, null, null, null, now);
+        void SavePending(byte[] seed, byte[] record, ControlChainState state) =>
+            vault.SavePendingRevocation(target, record);
+        var updated = adminSeed is null
+            ? await PublishAdminActionAsync(adminProtector, CreateRemoval, token, SavePending).ConfigureAwait(false)
+            : await PublishAdminActionWithSeedAsync(adminSeed, CreateRemoval, token, SavePending).ConfigureAwait(false);
+        vault.DiscardPendingRevocation(target);
+        return updated;
     }
 
     // The caller must present and explicitly confirm the exact scanned request.
@@ -247,9 +279,109 @@ public sealed partial class AccountLifecycle
         return new WitnessedDeviceApproval(verified.AdmissionDigest,pending.ApprovalReturn,current);
     }
 
+    // Removes every other active device, one verified removal at a time. This is
+    // sequential, not atomic: confirmed removals stay removed if a later one
+    // fails, and PartialDeviceRevocationException reports how far it got.
+    public Task<WitnessedDirectory> RevokeAllOtherDevicesAsync(IVaultKeyProtector adminProtector,
+        CancellationToken ct = default) =>
+        RunAsync(token => RevokeAllOtherDevicesCoreAsync(adminProtector, token), ct);
+
+    private async Task<WitnessedDirectory> RevokeAllOtherDevicesCoreAsync(IVaultKeyProtector adminProtector, CancellationToken token)
+    {
+        var checkpoint = vault.ReadDirectoryCheckpoint();
+        if (checkpoint.Unavailable) throw new InvalidOperationException("Account authority unavailable.");
+        byte[] own = checkpoint.DeviceId.ToArray();
+        var initial = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+        if (!initial.OwnDeviceActive ||
+            !initial.Freshness.IsCurrentFor(initial.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()) ||
+            !initial.Chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(own)))
+            throw new CryptographicException("Current device authority is unavailable.");
+        var initialActive = initial.Chain.ActiveDevices.Select(d => d.DeviceId.ToArray()).ToArray();
+        var targets = initialActive.Where(d => !d.AsSpan().SequenceEqual(own)).ToArray();
+        if (targets.Length == 0) return initial;
+
+        // One authorization for the whole action. The roster is checked again
+        // after it, before anything is removed.
+        byte[] seed = await UnwrapAdminSeedAsync(adminProtector, token).ConfigureAwait(false);
+        try
+        {
+            var authorized = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+            if (!authorized.OwnDeviceActive ||
+                !authorized.Freshness.IsCurrentFor(authorized.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                throw new CryptographicException("Current device authority is unavailable.");
+            var authorizedActive = authorized.Chain.ActiveDevices.Select(d => d.DeviceId.ToArray()).ToArray();
+            if (!SameDevices(authorizedActive, initialActive))
+                throw new PartialDeviceRevocationException(0, targets.Length,
+                    authorizedActive.Count(d => !d.AsSpan().SequenceEqual(own)), rosterChanged: true);
+
+            int removed = 0;
+            WitnessedDirectory? current = authorized;
+            foreach (byte[] target in targets)
+            {
+                try
+                {
+                    current = await RevokeDeviceCoreAsync(target, adminProtector, seed, token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or
+                    CryptographicException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException or
+                    OperationCanceledException or TimeoutException)
+                {
+                    throw await PartialAfterFailureAsync(own, initialActive, targets, removed, ex, token).ConfigureAwait(false);
+                }
+                removed++;
+                var actual = current.Chain.ActiveDevices.Select(d => d.DeviceId.ToArray()).ToArray();
+                if (!SameDevices(actual, ExpectedAfter(initialActive, targets, removed)))
+                    throw new PartialDeviceRevocationException(removed, targets.Length,
+                        actual.Count(d => !d.AsSpan().SequenceEqual(own)), rosterChanged: true);
+            }
+            return current!;
+        }
+        finally { CryptographicOperations.ZeroMemory(seed); }
+    }
+
+    private async Task<PartialDeviceRevocationException> PartialAfterFailureAsync(byte[] own,
+        byte[][] initialActive, byte[][] targets, int removed, Exception failure, CancellationToken token)
+    {
+        try
+        {
+            var refreshed = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+            var actual = refreshed.Chain.ActiveDevices.Select(d => d.DeviceId.ToArray()).ToArray();
+            return new PartialDeviceRevocationException(removed, targets.Length,
+                actual.Count(d => !d.AsSpan().SequenceEqual(own)),
+                !SameDevices(actual, ExpectedAfter(initialActive, targets, removed)), failure);
+        }
+        catch (Exception)
+        {
+            // The outcome is unconfirmed. Report that instead of guessing a count.
+            return new PartialDeviceRevocationException(removed, targets.Length, -1, false, failure);
+        }
+    }
+
+    private static byte[][] ExpectedAfter(byte[][] initialActive, byte[][] targets, int removed) =>
+        initialActive.Where(d => !targets.Take(removed).Any(t => t.AsSpan().SequenceEqual(d))).ToArray();
+
+    private static bool SameDevices(IReadOnlyList<byte[]> actual, IReadOnlyCollection<byte[]> expected)
+    {
+        if (actual.Count != expected.Count) return false;
+        var expectedHex = new HashSet<string>(expected.Select(d => Convert.ToHexString(d)));
+        return actual.All(d => expectedHex.Contains(Convert.ToHexString(d)));
+    }
+
     private async Task<WitnessedDirectory> PublishAdminActionAsync(IVaultKeyProtector protector,
         Func<ControlChainState,long,ControlPayload> createPayload, CancellationToken ct,
         Action<byte[],byte[],ControlChainState>? onSigned = null)
+    {
+        // Prompt before fetching the 30-second proof: human confirmation must
+        // not consume the freshness window.
+        byte[] seed = await UnwrapAdminSeedAsync(protector, ct).ConfigureAwait(false);
+        try
+        {
+            return await PublishAdminActionWithSeedAsync(seed, createPayload, ct, onSigned).ConfigureAwait(false);
+        }
+        finally { CryptographicOperations.ZeroMemory(seed); }
+    }
+
+    private async Task<byte[]> UnwrapAdminSeedAsync(IVaultKeyProtector protector, CancellationToken ct)
     {
         if (SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             throw new InvalidOperationException("Sign in before approving an account change.");
@@ -267,31 +399,33 @@ public sealed partial class AccountLifecycle
             context = [.. "yinwyr-admin-v1"u8, .. account.AccountId, .. account.OwnDeviceId];
         }
         finally { ClearAccountSecrets(account); }
+        return await protector.UnwrapAsync(wrapped, context, ct).ConfigureAwait(false);
+    }
 
-        // Prompt before fetching the 30-second proof: human confirmation must
-        // not consume the freshness window. Verify the unwrapped key against the
-        // witnessed current authority, not a possibly stale local administrator.
-        byte[] seed = await protector.UnwrapAsync(wrapped, context, ct).ConfigureAwait(false);
+    // The seed is borrowed from the caller, who zeroes it. Verify it against the
+    // witnessed current authority, not a possibly stale local administrator.
+    private async Task<WitnessedDirectory> PublishAdminActionWithSeedAsync(byte[] seed,
+        Func<ControlChainState,long,ControlPayload> createPayload, CancellationToken ct,
+        Action<byte[],byte[],ControlChainState>? onSigned = null)
+    {
+        if (SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            throw new InvalidOperationException("Sign in before approving an account change.");
         byte[] record;
         WitnessedDirectory current;
-        try
-        {
-            current = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false);
-            var chain = current.Chain;
-            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            if (!current.OwnDeviceActive || !current.Freshness.IsCurrentFor(chain, now) ||
-                !SignaturePrimitives.DerivePublicKey(SignatureAlgorithmKind.MlDsa44, seed).AsSpan().SequenceEqual(chain.AdminPublicKey))
-                throw new CryptographicException("Current administrator authority could not be verified.");
+        current = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false);
+        var chain = current.Chain;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (!current.OwnDeviceActive || !current.Freshness.IsCurrentFor(chain, now) ||
+            !SignaturePrimitives.DerivePublicKey(SignatureAlgorithmKind.MlDsa44, seed).AsSpan().SequenceEqual(chain.AdminPublicKey))
+            throw new CryptographicException("Current administrator authority could not be verified.");
 
-            record = ControlRecordCodec.SignAdminAction(seed, createPayload(chain, now));
-            // Validate locally without mutating the state to which the proof is bound.
-            var candidate = ControlChainState.ReplayLog(vault.LoadControlLog());
-            if (!candidate.HeadDigest.AsSpan().SequenceEqual(chain.HeadDigest))
-                throw new InvalidDataException("Local control state changed.");
-            candidate.ApplySuccessor(record);
-            onSigned?.Invoke(seed, record, candidate);
-        }
-        finally { CryptographicOperations.ZeroMemory(seed); }
+        record = ControlRecordCodec.SignAdminAction(seed, createPayload(chain, now));
+        // Validate locally without mutating the state to which the proof is bound.
+        var candidate = ControlChainState.ReplayLog(vault.LoadControlLog());
+        if (!candidate.HeadDigest.AsSpan().SequenceEqual(chain.HeadDigest))
+            throw new InvalidDataException("Local control state changed.");
+        candidate.ApplySuccessor(record);
+        onSigned?.Invoke(seed, record, candidate);
 
         ct.ThrowIfCancellationRequested();
         if (!current.Freshness.IsCurrentFor(current.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))

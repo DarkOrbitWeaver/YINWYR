@@ -1345,6 +1345,7 @@ public sealed partial class AccountHost : UserControl
         shell.LinkDeviceRequested += ShowApproveDeviceLink;
         shell.JoinOwnerGroupRequested += ShowJoinOwnerGroup;
         shell.RevokeDeviceRequested += ShowRevokeDevice;
+        shell.RevokeAllDevicesRequested += ShowRevokeAllDevices;
         shell.AddFriendActions = AddFriendActions;
         shell.DeleteUpload = DeleteUploadAsync;
         shell.ChatDevicesRequested += ShowChatDevices;

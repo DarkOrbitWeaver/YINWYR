@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Yinwyr.Core.Identity;
+using Yinwyr.Core.Platform;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
 using Xunit;
@@ -24,6 +25,62 @@ public sealed class RemovalAndGroupDeliveryTests
 
         Assert.DoesNotContain(directory.Chain.ActiveDevices, d => d.DeviceId.AsSpan().SequenceEqual(phone.DeviceId));
         Assert.Equal(1, directory.Chain.DiscoveryMode);
+    }
+
+    [Fact]
+    public async Task RevokeAllRemovesEveryOtherDeviceWithOneAuthorization()
+    {
+        using var service = new ContactServiceFixture();
+        await using var pc = await service.CreateAccountAsync("mira");
+        await using var phone = await service.LinkDeviceAsync(pc);
+        await using var tablet = await service.LinkDeviceAsync(pc);
+
+        var counting = new CountingProtector(new PlainKeyProtector());
+        var directory = await pc.Lifecycle.RevokeAllOtherDevicesAsync(counting);
+
+        Assert.Equal(1, counting.AdminUnwraps);
+        Assert.Single(directory.Chain.ActiveDevices);
+        Assert.Contains(directory.Chain.ActiveDevices,
+            d => d.DeviceId.AsSpan().SequenceEqual(pc.DeviceId));
+    }
+
+    [Fact]
+    public async Task RevokeAllIsIdempotentWhenNoOtherDeviceIsLinked()
+    {
+        using var service = new ContactServiceFixture();
+        await using var pc = await service.CreateAccountAsync("mira");
+
+        var counting = new CountingProtector(new PlainKeyProtector());
+        var directory = await pc.Lifecycle.RevokeAllOtherDevicesAsync(counting);
+
+        Assert.Equal(0, counting.AdminUnwraps);
+        Assert.Single(directory.Chain.ActiveDevices);
+    }
+
+    [Fact]
+    public async Task RevokeAllReportsPartialProgressAndResumes()
+    {
+        using var service = new ContactServiceFixture();
+        await using var pc = await service.CreateAccountAsync("mira");
+        await using var phone = await service.LinkDeviceAsync(pc);
+        await using var tablet = await service.LinkDeviceAsync(pc);
+
+        // The first removal's control submit fails. Its signed record is saved
+        // as pending, so the confirming directory still lists every device.
+        service.FailPath = "/v1/control";
+        var failed = await Assert.ThrowsAsync<PartialDeviceRevocationException>(
+            () => pc.Lifecycle.RevokeAllOtherDevicesAsync(new PlainKeyProtector()));
+        Assert.Equal(0, failed.RemovedCount);
+        Assert.Equal(2, failed.TotalCount);
+        Assert.Equal(2, failed.RemainingCount);
+        Assert.False(failed.RosterChanged);
+
+        service.FailPath = null;
+        var directory = await pc.Lifecycle.RevokeAllOtherDevicesAsync(new PlainKeyProtector());
+
+        Assert.Single(directory.Chain.ActiveDevices);
+        Assert.Contains(directory.Chain.ActiveDevices,
+            d => d.DeviceId.AsSpan().SequenceEqual(pc.DeviceId));
     }
 
     [Fact]
@@ -175,4 +232,24 @@ public sealed class RemovalAndGroupDeliveryTests
 
     private static byte[] Fingerprint(TestAccount account) =>
         RecoveryKeyCodec.ComputeRootFingerprint(ControlChainState.ReplayLog(account.Vault.LoadControlLog()).RecoveryPublicKey);
+}
+
+// Counts administrator unwraps so a revoke-all can be checked for exactly one
+// authorization. Everything else forwards to the wrapped protector.
+internal sealed class CountingProtector(IVaultKeyProtector inner) : IVaultKeyProtector
+{
+    public int AdminUnwraps { get; private set; }
+
+    public PlatformQualificationReport ProbeQualification() => inner.ProbeQualification();
+
+    public Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct) =>
+        inner.WrapAsync(secretKey, purposeContext, ct);
+
+    public async Task<byte[]> UnwrapAsync(byte[] wrappedBlob, byte[] purposeContext, CancellationToken ct)
+    {
+        if (purposeContext.AsSpan().StartsWith("yinwyr-admin-v1"u8)) AdminUnwraps++;
+        return await inner.UnwrapAsync(wrappedBlob, purposeContext, ct).ConfigureAwait(false);
+    }
+
+    public Task DestroyAsync(CancellationToken ct = default) => inner.DestroyAsync(ct);
 }

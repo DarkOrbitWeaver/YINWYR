@@ -12,6 +12,7 @@ using Avalonia.VisualTree;
 using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Identity;
+using Yinwyr.Core.Platform;
 using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Views;
@@ -2229,7 +2230,8 @@ public sealed partial class AccountHost
         remove.Click += (_, _) => RunPageAction(remove, async ct =>
         {
             if (!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
-            await lifecycle.RevokeDeviceAsync(id, AdminProtector(), ct);
+            await RevokeDevicesCoreAsync([id], protector =>
+                lifecycle.RevokeDeviceAsync(id, protector, ct)).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             shell?.RefreshAccountSummary();
             ShowShellContent();
@@ -2238,6 +2240,76 @@ public sealed partial class AccountHost
         Content = Page("Remove " + target.Label + "?",
             "This device will lose account access. Copies it already received remain.",
             remove, cancel);
+        Touch();
+    }
+
+    private void ShowRevokeAllDevices()
+    {
+        if (!CanLink() || shell is null || lifecycle is null || vault is null ||
+            stopped || stopping || operation is not null || locking is not null) return;
+        byte[][] targets;
+        try
+        {
+            var snapshot = vault.BuildWorkspaceSnapshot(isOnline: false, hasMissingProof: false, summariesOnly: true);
+            targets = snapshot.Devices
+                .Where(d => !d.IsCurrentDevice && !d.PendingRemoval)
+                .Select(d => Convert.FromHexString(d.Id)).ToArray();
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException or InvalidDataException
+            or Microsoft.Data.Sqlite.SqliteException) { return; }
+        if (targets.Length == 0) return;
+        ClearLinkPage();
+        var remove = Primary(targets.Length == 1 ? "Remove other device" : "Remove other devices");
+        remove.Classes.Remove("primary");
+        remove.Classes.Add("danger");
+        var cancel = Link("Cancel");
+        remove.Click += (_, _) => RunPageAction(remove, async ct =>
+        {
+            if (!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
+            try
+            {
+                await RevokeDevicesCoreAsync(targets, protector =>
+                    lifecycle.RevokeAllOtherDevicesAsync(protector, ct)).ConfigureAwait(false);
+            }
+            catch (PartialDeviceRevocationException partial)
+            {
+                // Confirmed removals are already gone. Say exactly that and point
+                // at the device list instead of claiming all-or-nothing.
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    shell?.RefreshAccountSummary();
+                    shell?.ShowOperationError(partial.Message);
+                });
+                return;
+            }
+            ct.ThrowIfCancellationRequested();
+            shell?.RefreshAccountSummary();
+            ShowShellContent();
+        });
+        cancel.Click += (_, _) => { ClearLinkPage(); ShowShellContent(); };
+        Content = Page("Remove other devices?",
+            targets.Length == 1
+                ? "The other device will lose account access. Copies it already received remain. This device stays linked."
+                : $"All {targets.Length} other devices will lose account access. Copies they already received remain. This device stays linked.",
+            remove, cancel);
+        Touch();
+    }
+
+    // The lifecycle call asks for administrator authorization itself: once for a
+    // single removal, once for the whole revoke-all. So this just shows progress.
+    private async Task RevokeDevicesCoreAsync(byte[][] targets,
+        Func<IVaultKeyProtector, Task<WitnessedDirectory>> remove)
+    {
+        var protector = AdminProtector();
+        await Dispatcher.UIThread.InvokeAsync(() => ShowRevocationProgress(targets));
+        _ = await remove(protector).ConfigureAwait(false);
+    }
+
+    private void ShowRevocationProgress(byte[][] targets)
+    {
+        Content = Page("Devices", "Linked devices",
+            Note(targets.Length == 1 ? "Removing this device..." : $"Removing {targets.Length} devices..."),
+            Progress());
         Touch();
     }
 
