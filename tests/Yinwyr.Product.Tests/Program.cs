@@ -1266,6 +1266,9 @@ internal static partial class Program
                 case "send-drafts":
                     await ExerciseSendDraftGuardsAsync(window);
                     return;
+                case "sign-in":
+                    await ExerciseSignInAsync(window, captures);
+                    return;
                 case "profile-recovery":
                     await ExerciseLocalProfileAndRecoveryAsync(window);
                     return;
@@ -2255,14 +2258,23 @@ internal static partial class Program
         var available = login.GetVisualDescendants().OfType<Button>().ToArray();
         Require(string.Concat(heading.Inlines!.OfType<Avalonia.Controls.Documents.Run>().Select(r => r.Text)) == "Do you believe in security?", "Signed-out guest sees the inline believe tagline.");
         Require(available.Any(b => Equals(b.Content, "Create account") && b.IsVisible) &&
-            available.Any(b => Equals(b.Content, "Link existing account") && b.IsVisible),
-            "Guest screen offers Create account and Link existing account cleanly.");
+            available.Any(b => Equals(b.Content, "Link this device") && b.IsVisible),
+            "Guest screen offers Create account and Link this device cleanly.");
         Require(!login.FindControl<Button>("RecoveryButton")!.IsVisible,
             "Recovery link stays off the minimal guest screen and lives inside Connect this device.");
 
         var create = login.FindControl<Button>("CreateButton")!;
         var link = login.FindControl<Button>("LinkButton")!;
+        Require(link.Classes.Contains("primary") && create.Classes.Contains("secondary") &&
+            link.Bounds.Y < create.Bounds.Y, "Existing users can link first on a fresh installation.");
+        Capture(window, captures, "guest-link-obsidian.png");
+        UiTheme.Apply(UiTheme.Snow);
+        await SettleAsync(window);
+        Capture(window, captures, "guest-link-snow.png");
+        UiTheme.Apply(UiTheme.Obsidian);
         login.SetAvailability(false, false, true, "");
+        Require(create.Classes.Contains("primary") && !create.Classes.Contains("secondary"),
+            "Create account stays primary when it is the only option.");
         Require(create.IsEffectivelyVisible && !link.IsEffectivelyVisible,
             "A guest can see only the enrollment action when linking is held.");
         login.SetAvailability(false, false, false, "", canLink: true);
@@ -2391,6 +2403,8 @@ internal static partial class Program
 
         string record = "YINWYR-RK1-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH";
         var host = new AccountHost(new LoginView(), Path.Combine(Path.GetTempPath(), "yinwyr-recovery-ui-" + Guid.NewGuid().ToString("N")), null, _ => null, false);
+        await ExerciseLinkExpiryAsync(window, host, captures);
+        await ExerciseDeviceLimitAsync(window);
         window.SetView(host);
         await SettleAsync(window);
         Task<bool> savedTask = host.DebugConfirmRecoveryAsync(record);
@@ -2412,6 +2426,69 @@ internal static partial class Program
         await host.StopAsync();
         window.Width = 1120;
         window.Height = 740;
+    }
+
+    private static async Task ExerciseDeviceLimitAsync(MainWindow window)
+    {
+        var pane = new SettingsPane();
+        window.SetView(pane);
+        AccountAvailability.SetDebugOverride(true);
+        try
+        {
+            pane.SetServiceAccess(true, true);
+            var owner = new DeviceEntry("owner", "Laptop", true, true, "Today", "Today");
+            var phone = new DeviceEntry("phone", "Phone", false, false, "Today", "Today");
+            var tablet = new DeviceEntry("tablet", "Tablet", false, false, "Today", "Today");
+            async Task ShowAsync(params DeviceEntry[] devices)
+            {
+                pane.ShowSection(SettingsSection.Devices, WorkspaceSnapshot.Empty with { Devices = devices },
+                    true, 1, true, true, UiTheme.Obsidian);
+                await SettleAsync(window);
+            }
+            bool CanLink() => pane.GetVisualDescendants().OfType<Button>()
+                .Any(b => AutomationProperties.GetName(b) == "Link a device");
+            bool Shows(string text) => pane.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.Text?.Contains(text, StringComparison.Ordinal) == true);
+            await ShowAsync(owner, phone, tablet);
+            Require(!CanLink() && Shows("Remove one"), "A full device list explains how to make room.");
+            await ShowAsync(owner, phone, tablet with { PendingRemoval = true });
+            Require(!CanLink() && Shows("Wait for device removal"), "Pending removal does not free a slot.");
+            await ShowAsync(owner, phone);
+            Require(CanLink(), "Linking returns after removal completes.");
+        }
+        finally { AccountAvailability.SetDebugOverride(false); }
+    }
+
+    private static async Task ExerciseLinkExpiryAsync(MainWindow window, AccountHost host, string? captures)
+    {
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var build = typeof(AccountHost).GetMethod("BuildQrAndCodePanel", flags)!;
+        var expire = typeof(AccountHost).GetField("expireApproverPanel", flags)!;
+        foreach (var theme in new[] { UiTheme.Snow, UiTheme.Obsidian })
+        {
+            int requests = 0;
+            var status = new TextBlock { Text = "Waiting for new device" };
+            var panel = (Control)build.Invoke(host, [new QrCodeView { Payload = "test" }, "ABCDE-FGHIJ",
+                DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeSeconds(), status, (Action)(() => requests++)])!;
+            panel.Width = 272;
+            panel.VerticalAlignment = VerticalAlignment.Center;
+            window.SetView(panel);
+            await SettleAsync(window);
+            UiTheme.Apply(theme);
+            var copy = panel.GetVisualDescendants().OfType<Button>().Single();
+            Require(AutomationProperties.GetName(copy) == "Copy code", "An active link offers Copy.");
+            status.Text = "Code expired.";
+            ((Action)expire.GetValue(host)!)();
+            await SettleAsync(window);
+            Require(ReferenceEquals(copy, panel.GetVisualDescendants().OfType<Button>().Single()) &&
+                Equals(copy.Content, "New code") && copy.Bounds.Right <= ((Grid)copy.Parent!).Bounds.Width &&
+                !panel.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "ABCDE-FGHIJ"),
+                "The expired code leaves room for the same button to regenerate it.");
+            Require(UiTheme.Current == theme, "Expiry leaves the selected theme in place.");
+            CaptureControl(panel, captures, theme == UiTheme.Snow ? "expired-snow.png" : "expired-obsidian.png");
+            copy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(requests == 1 && !copy.IsEnabled, "Regeneration starts once and disables the button.");
+        }
     }
 
     private static async Task ExerciseReportFixesAsync(MainWindow window, string? captures)
@@ -7331,7 +7408,7 @@ internal static partial class Program
             await SettleAsync(window);
             await host.ShowWelcomeOnceAsync(root, true);
             Require(File.Exists(Path.Combine(root, "welcome.shown")), "First launch must be recorded even with reduced motion.");
-            Require(login.FindControl<Image>("Wordmark")!.Opacity == 1, "Reduced motion renders the completed mark.");
+            Require(login.FindControl<Border>("Wordmark")!.Opacity == 1, "Reduced motion renders the completed mark.");
             Capture(window, captures, "desktop-welcome.png");
             await host.StopAsync();
 
@@ -7339,11 +7416,11 @@ internal static partial class Program
             window.SetView(animated);
             await SettleAsync(window);
             animated.PlayReveal();
-            Require(animated.FindControl<Image>("Wordmark")!.Opacity == 0, "Intro begins without wordmark.");
+            Require(animated.FindControl<Border>("Wordmark")!.Opacity == 0, "Intro begins without wordmark.");
             await Task.Delay(150);
             Capture(window, captures, "welcome-intro.png");
             await Task.Delay(600);
-            Require(animated.FindControl<Image>("Wordmark")!.Opacity == 1, "Intro completes.");
+            Require(animated.FindControl<Border>("Wordmark")!.Opacity == 1, "Intro completes.");
             window.Width = 410;
             window.Height = 780;
             await SettleAsync(window);

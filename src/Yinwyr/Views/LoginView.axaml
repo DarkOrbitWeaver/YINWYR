@@ -2,7 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:Yinwyr.Controls"
              x:Class="Yinwyr.Views.LoginView"
-             Background="#080808">
+             Background="{StaticResource CanvasBrush}">
   <ScrollViewer HorizontalScrollBarVisibility="Disabled">
     <Grid x:Name="Layout" ColumnDefinitions="*,*" RowDefinitions="Auto">
       <Border x:Name="Artwork" Grid.Column="0" Background="Black" ClipToBounds="True">
@@ -37,11 +37,12 @@
                   Spacing="18">
         <StackPanel Spacing="10" HorizontalAlignment="Center">
           <controls:WolfMark x:Name="Mark" Width="72" Height="72"/>
-          <Image x:Name="Wordmark" Source="avares://Yinwyr/Assets/wordmark.png"
-                 Width="170"
-                 Stretch="Uniform"
-                 RenderOptions.BitmapInterpolationMode="HighQuality"
-                 AutomationProperties.Name="YINWYR"/>
+          <Border x:Name="Wordmark" Width="170" Height="26"
+                  Background="{StaticResource PrimaryBrush}" AutomationProperties.Name="YINWYR">
+            <Border.OpacityMask>
+              <ImageBrush Source="avares://Yinwyr/Assets/wordmark.png" Stretch="Uniform"/>
+            </Border.OpacityMask>
+          </Border>
         </StackPanel>
 
         <TextBlock x:Name="Heading"
@@ -144,17 +145,15 @@
                 IsVisible="False"/>
 
         <StackPanel x:Name="GuestPanel" Spacing="10" IsVisible="True">
-          <Button x:Name="CreateButton"
-                  Content="Create account"
+          <Button x:Name="LinkButton"
+                  Content="Link this device"
                   Classes="primary"
                   HorizontalAlignment="Stretch"
                   MinHeight="46"/>
-          <Button x:Name="LinkButton"
-                  Content="Link existing account"
-                  Classes="link"
-                  HorizontalAlignment="Center"
-                  MinHeight="44"
-                  Padding="18,10"/>
+          <Button x:Name="CreateButton"
+                  Content="Create account"
+                  HorizontalAlignment="Stretch"
+                  MinHeight="46"/>
           <Button x:Name="RecoveryButton"
                   Content="Recover with recovery key"
                   Classes="link"

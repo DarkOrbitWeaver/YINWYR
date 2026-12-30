@@ -102,7 +102,7 @@ public sealed partial class LoginView : UserControl
         AccessNotice.IsVisible = !string.IsNullOrWhiteSpace(message);
 
         bool enabled = hasLocalAccount ? canSignIn : canCreate;
-        SignInButton.Content = signInActionLabel ?? (usernameRequired ? "Sign in" : "Unlock");
+        SignInButton.Content = signInActionLabel ?? (usernameRequired ? "Sign back in on this device" : "Unlock");
         SignInButton.IsVisible = !showRelink || hasLocalAccount;
         SignInButton.IsEnabled = enabled;
         UsernameBox.IsVisible = usernameRequired;
@@ -123,6 +123,8 @@ public sealed partial class LoginView : UserControl
         AccountActionsPanel.IsVisible = LinkAgainButton.IsVisible || EraseDeviceButton.IsVisible;
         CreateButton.IsVisible = isGuest && canCreate;
         CreateButton.IsEnabled = canCreate;
+        CreateButton.Classes.Set("primary", !canLink);
+        CreateButton.Classes.Set("secondary", canLink);
         LinkButton.IsVisible = isGuest && canLink;
         LinkButton.IsEnabled = canLink;
         GuestPanel.IsVisible = CreateButton.IsVisible || LinkButton.IsVisible;

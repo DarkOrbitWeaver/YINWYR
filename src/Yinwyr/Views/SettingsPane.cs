@@ -916,7 +916,12 @@ internal sealed class SettingsPane : UserControl
         if (AccountAvailability.CanLinkDevices && serviceAuthenticated &&
             snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice))
         {
-            list.Children.Add(IconActionButton("Link a device", Icons.QrCode, () => LinkDeviceRequested?.Invoke()));
+            if (snapshot.Devices.Count < ControlChainState.MaxDevicesPerAccount)
+                list.Children.Add(IconActionButton("Link a device", Icons.QrCode, () => LinkDeviceRequested?.Invoke()));
+            else if (snapshot.Devices.Any(d => d.PendingRemoval))
+                list.Children.Add(Note("Wait for device removal to finish before linking another device."));
+            else
+                list.Children.Add(Note($"You have {ControlChainState.MaxDevicesPerAccount} devices. Remove one before linking another."));
         }
         if (AccountAvailability.CanLinkDevices && serviceAuthenticated &&
             snapshot.Devices.Any(d => d.IsCurrentDevice && d.AwaitingOwnerAdmission && !d.PendingRemoval))

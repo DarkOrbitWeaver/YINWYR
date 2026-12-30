@@ -116,7 +116,7 @@ public sealed partial class AccountHost
         var record = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key", showLabel: true);
         var password = new PasswordInput("New password", AccountPassword.MaxLength, "New password", "new password", showLabel: true);
         var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password confirmation", showLabel: true);
-        var check = ConfirmCheck("Old devices are signed out. Messages are not restored.");
+        var check = ConfirmCheck("I understand and want to recover my account.");
         var error = ErrorNote();
         var recover = Primary("Recover account");
         recover.IsEnabled = false;
@@ -207,7 +207,7 @@ public sealed partial class AccountHost
             ShowEntry(ScreenProtectionUnavailable, allowAutoOpen: false);
             return;
         }
-        Content = Page("Recover account", "Old devices are signed out and previous messages are not restored.",
+        Content = Page("Recover account", "Recovery signs out your other devices. It won’t restore previous messages.",
             record, password, confirm, check, error, recover, back);
         FocusEntryPage(record.FocusInput);
         Touch();
@@ -231,7 +231,7 @@ public sealed partial class AccountHost
         ClearLinkPage();
         var input = new TextBox
         {
-            PlaceholderText = "XXXXX-XXXXX",
+            PlaceholderText = "10-character code",
             MaxLength = 720,
             IsUndoEnabled = false,
             FontFamily = MonoFont,
@@ -258,16 +258,6 @@ public sealed partial class AccountHost
 
             stack.Children.Add(scanBtn);
 
-            var orRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,*"), ColumnSpacing = 12, Margin = new Thickness(0, 2) };
-            orRow.Children.Add(new Border { Height = 1, Background = Palette.Divider, VerticalAlignment = VerticalAlignment.Center });
-            var orText = new TextBlock { Text = "OR", FontSize = 11, FontWeight = FontWeight.SemiBold, LetterSpacing = 1.2, Foreground = Palette.Muted, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(orText, 1);
-            orRow.Children.Add(orText);
-            var rightLine = new Border { Height = 1, Background = Palette.Divider, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(rightLine, 2);
-            orRow.Children.Add(rightLine);
-            stack.Children.Add(orRow);
-
             continueBtn.Classes.Clear();
             continueBtn.Classes.Add("secondary");
         }
@@ -284,14 +274,6 @@ public sealed partial class AccountHost
                 Spacing = 10,
                 Children =
                 {
-                    new TextBlock
-                    {
-                        Text = "ENTER 10-CHARACTER CODE",
-                        FontSize = 11,
-                        FontWeight = FontWeight.SemiBold,
-                        LetterSpacing = 1.2,
-                        Foreground = Palette.Muted
-                    },
                     input,
                     error,
                     continueBtn
@@ -314,7 +296,7 @@ public sealed partial class AccountHost
         }
         stack.Children.Add(codeCard);
 
-        var moreOptions = Link("More options");
+        var moreOptions = Link("Other ways to link");
         moreOptions.FontSize = 12.5;
         moreOptions.Click += (_, _) => ShowNewDeviceLinkOptions();
 
@@ -325,6 +307,7 @@ public sealed partial class AccountHost
 
         void SubmitCode()
         {
+            if (!continueBtn.IsEnabled) return;
             string raw = input.Text?.Trim() ?? "";
             if (string.IsNullOrWhiteSpace(raw))
             {
@@ -351,7 +334,7 @@ public sealed partial class AccountHost
         };
         if (CanRecover() && vault?.HasAccount() != true && vault?.HasPendingDeviceLink() != true)
         {
-            var recoverLink = Link("Recover with recovery key");
+            var recoverLink = Link("Lost access to your devices?");
             recoverLink.FontSize = 12.5;
             recoverLink.Click += (_, _) => { ClearLinkPage(); ShowRecovery(); };
             links.Children.Add(recoverLink);
@@ -376,7 +359,7 @@ public sealed partial class AccountHost
         showQr.HorizontalAlignment = HorizontalAlignment.Stretch;
         showQr.Click += (_, _) => ShowNewDeviceJoinQr();
 
-        var manual = SecondaryActionButton("Use manual request code");
+        var manual = SecondaryActionButton("Transfer a request manually");
         manual.HorizontalAlignment = HorizontalAlignment.Stretch;
         manual.Click += (_, _) => ShowNewDeviceLinkManual();
 
@@ -384,7 +367,7 @@ public sealed partial class AccountHost
         back.Click += (_, _) => { ClearLinkPage(); ShowNewDeviceLink(); };
 
         Content = Page("More ways to connect",
-            "Use these if your signed-in device prefers to scan this one, or if you're pairing manually.",
+            "Choose how to send the request to your signed-in device.",
             showQr, manual, back);
         Touch();
     }
@@ -1084,17 +1067,17 @@ public sealed partial class AccountHost
                 var scanNew = SecondaryActionButton(CanScanQrCamera ? "Scan new device's QR" : "Enter new device's code");
                 scanNew.HorizontalAlignment = HorizontalAlignment.Stretch;
                 scanNew.Click += (_, _) => StartApproverScanJoinFlow(activeLifecycle);
-                var manual = Link("Use manual request code");
+                var manual = Link("Transfer a request manually");
                 manual.Click += (_, _) => ShowApproveDeviceLinkManual();
                 morePanel.Children.Add(scanNew);
                 morePanel.Children.Add(manual);
 
-                var moreToggle = Link("More options");
+                var moreToggle = Link("Other ways to link");
                 moreToggle.FontSize = 12.5;
                 moreToggle.Click += (_, _) =>
                 {
                     morePanel.IsVisible = !morePanel.IsVisible;
-                    moreToggle.Content = morePanel.IsVisible ? "Hide options" : "More options";
+                    moreToggle.Content = morePanel.IsVisible ? "Hide options" : "Other ways to link";
                 };
 
                 var back = Link("Back");
@@ -1114,7 +1097,7 @@ public sealed partial class AccountHost
 
                 clearLinkPage = () => { LeaveSensitiveSurface(); };
                 Content = Page("Connect a new device",
-                    "Scan this with your other device.",
+                    "On the other device, choose Link this device and scan this QR code.",
                     card, error, actions);
                 Touch();
 
@@ -1162,7 +1145,7 @@ public sealed partial class AccountHost
                     {
                         if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
                         status.Text = "Code expired.";
-                        error.Text = "Generate a fresh code to link a device.";
+                        error.Text = "";
                         expireApproverPanel?.Invoke();
                     });
                     return;
@@ -1197,7 +1180,7 @@ public sealed partial class AccountHost
                     {
                         if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
                         status.Text = "Code expired or cancelled.";
-                        error.Text = "Generate a fresh code to link a device.";
+                        error.Text = "";
                         expireApproverPanel?.Invoke();
                     });
                     return;
@@ -1645,6 +1628,7 @@ public sealed partial class AccountHost
         bool expiredShown = false;
         bool forceExpired = false;
         Button? copyButton = null;
+        TextBlock? displayedCode = null;
         expireApproverPanel = null;
         var panel = new StackPanel
         {
@@ -1661,14 +1645,6 @@ public sealed partial class AccountHost
         panel.Children.Add(qrHost);
         if (!string.IsNullOrWhiteSpace(formattedShortCode))
         {
-            var codeCaption = new TextBlock
-            {
-                Text = "OR ENTER CODE",
-                FontSize = 11,
-                FontWeight = FontWeight.SemiBold,
-                LetterSpacing = 1.2,
-                Foreground = Palette.Muted
-            };
             var codeText = new TextBlock
             {
                 Text = formattedShortCode,
@@ -1708,12 +1684,14 @@ public sealed partial class AccountHost
                 var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
                 if (clipboard is null || string.IsNullOrEmpty(clipValue)) return;
                 await clipboard.SetTextAsync(clipValue);
+                if (expiredShown) return;
                 copyIcon.Content = Icons.Stroke(Icons.Check, 18, Palette.Primary);
                 ToolTip.SetTip(copyBtn, "Copied");
                 var resetTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
                 resetTimer.Tick += (_, _) =>
                 {
                     resetTimer.Stop();
+                    if (expiredShown) return;
                     copyIcon.Content = Icons.Stroke(Icons.Copy, 18, Palette.Primary);
                     ToolTip.SetTip(copyBtn, "Copy code");
                 };
@@ -1725,12 +1703,9 @@ public sealed partial class AccountHost
                 ColumnDefinitions = new ColumnDefinitions("*,Auto"),
                 ColumnSpacing = 12
             };
-            row.Children.Add(new StackPanel
-            {
-                Spacing = 3,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children = { codeCaption, codeText }
-            });
+            displayedCode = codeText;
+            codeText.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(codeText);
             Grid.SetColumn(copyBtn, 1);
             row.Children.Add(copyBtn);
 
@@ -1766,26 +1741,35 @@ public sealed partial class AccountHost
             Foreground = Palette.Muted,
             VerticalAlignment = VerticalAlignment.Center
         };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         void UpdateCountdown()
         {
             long remaining = Math.Max(0, expiresAtUnixSeconds - DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             bool expired = forceExpired || remaining == 0;
-            countdownText.Text = expired
-                ? "Expired"
-                : $"{remaining / 60}:{remaining % 60:00}";
+            if (!expired) countdownText.Text = $"{remaining / 60}:{remaining % 60:00}";
             if (expired && !expiredShown)
             {
                 // Same slot, same row: Copy becomes New code instead of adding a button below.
                 expiredShown = true;
+                timer.Stop();
+                if (!forceExpired) status.Text = "Code expired";
+                countdownText.IsVisible = false;
+                sep.IsVisible = false;
                 qrView.Opacity = 0.35;
+                if (displayedCode is not null) displayedCode.IsVisible = false;
+                if (regenerate is null && copyButton?.Parent is Grid row && row.Parent is Border card)
+                    card.IsVisible = false;
                 if (copyButton is { } staleCopy)
                 {
                     staleCopy.IsEnabled = regenerate is not null;
                     if (regenerate is not null)
                     {
                         staleCopy.Content = "New code";
+                        ToolTip.SetTip(staleCopy, "Generate a new code");
                         staleCopy.Width = double.NaN;
-                        staleCopy.MinWidth = 88;
+                        staleCopy.HorizontalAlignment = HorizontalAlignment.Stretch;
+                        Grid.SetColumn(staleCopy, 0);
+                        Grid.SetColumnSpan(staleCopy, 2);
                         AutomationProperties.SetName(staleCopy, "Generate a new code");
                         staleCopy.Click += (_, _) =>
                         {
@@ -1800,13 +1784,16 @@ public sealed partial class AccountHost
         if (regenerate is not null)
             expireApproverPanel = () => { forceExpired = true; UpdateCountdown(); };
         UpdateCountdown();
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (_, _) =>
         {
             if (!qrView.IsAttachedToVisualTree()) { timer.Stop(); return; }
             UpdateCountdown();
         };
-        qrView.AttachedToVisualTree += (_, _) => { UpdateCountdown(); timer.Start(); };
+        qrView.AttachedToVisualTree += (_, _) =>
+        {
+            UpdateCountdown();
+            if (!expiredShown) timer.Start();
+        };
         qrView.DetachedFromVisualTree += (_, _) => timer.Stop();
 
         panel.Children.Add(new Border
