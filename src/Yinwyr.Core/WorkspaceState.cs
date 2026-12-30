@@ -28,7 +28,6 @@ public enum SettingsSection
     Account,
     Privacy,
     Devices,
-    CloudSync,
     Notifications,
     Appearance,
     Storage,

@@ -1389,7 +1389,7 @@ public sealed partial class EncryptedVault
                 current,
                 Convert.ToInt32(reader["is_approving"]) != 0,
                 added > 0
-                    ? DateTimeOffset.FromUnixTimeSeconds(added).ToLocalTime().ToString("d MMMM yyyy, HH:mm zzz", CultureInfo.CurrentCulture)
+                    ? DateTimeOffset.FromUnixTimeSeconds(added).ToLocalTime().ToString("d MMM yyyy, HH:mm", CultureInfo.CurrentCulture)
                     : "Time unavailable",
                 "Not checked", Convert.ToInt32(reader["pending_removal"]) != 0,
                 current && Convert.ToInt32(reader["awaiting_owner_admission"]) != 0));

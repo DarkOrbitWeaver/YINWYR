@@ -1206,6 +1206,9 @@ internal static partial class Program
         {
             switch (focus)
             {
+                case "devices":
+                    await ExerciseDeviceLimitAsync(window, captures);
+                    return;
                 case "gestures":
                     await ExerciseChatSelectionAsync(window, captures);
                     await ExerciseTabSwipeAsync(window, captures);
@@ -2084,14 +2087,11 @@ internal static partial class Program
             (AutomationProperties.GetName(b) ?? "").StartsWith("Remove ", StringComparison.Ordinal)),
             "Unqualified device removal remains unavailable.");
         Capture(window, captures, "desktop-devices-clean.png");
-        var deviceRow = devicePane.GetVisualDescendants().OfType<Button>().Single(b =>
-            (AutomationProperties.GetName(b) ?? "").StartsWith("Samsung Galaxy A52,", StringComparison.Ordinal));
-        deviceRow.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(deviceText.Contains("Added 15 December"), "Device times appear without expanding a row.");
+        UiTheme.Apply(UiTheme.Snow);
         await SettleAsync(window);
-        Require(devicePane.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-            t.IsEffectivelyVisible && t.Text == "Added 15 December"), "Device row reveals its actual activity details.");
-        Capture(window, captures, "desktop-device-expanded.png");
-        deviceRow.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Capture(window, captures, "desktop-devices-snow.png");
+        UiTheme.Apply(UiTheme.Obsidian);
         window.Width = 410;
         window.Height = 780;
         await SettleAsync(window);
@@ -2481,7 +2481,7 @@ internal static partial class Program
         window.Height = 740;
     }
 
-    private static async Task ExerciseDeviceLimitAsync(MainWindow window)
+    private static async Task ExerciseDeviceLimitAsync(MainWindow window, string? captures = null)
     {
         var pane = new SettingsPane();
         window.SetView(pane);
@@ -2503,11 +2503,25 @@ internal static partial class Program
             bool Shows(string text) => pane.GetVisualDescendants().OfType<TextBlock>()
                 .Any(t => t.Text?.Contains(text, StringComparison.Ordinal) == true);
             await ShowAsync(owner, phone, tablet);
-            Require(!CanLink() && Shows("Remove one"), "A full device list explains how to make room.");
+            Require(!CanLink() && Shows("Remove a device to link another"), "A full device list explains how to make room.");
             await ShowAsync(owner, phone, tablet with { PendingRemoval = true });
-            Require(!CanLink() && Shows("Wait for device removal"), "Pending removal does not free a slot.");
+            Require(!CanLink() && Shows("Device removal in progress"), "Pending removal does not free a slot.");
             await ShowAsync(owner, phone);
             Require(CanLink(), "Linking returns after removal completes.");
+            if (captures is null) return;
+            foreach (var theme in new[] { UiTheme.Snow, UiTheme.Obsidian })
+            {
+                UiTheme.Apply(theme);
+                pane.ShowSection(SettingsSection.Devices, WorkspaceSnapshot.Empty with
+                {
+                    Devices = [phone with { IsCurrentDevice = true }, owner with { IsCurrentDevice = false }],
+                    SyncEnabled = true
+                }, true, 1, true, true, theme);
+                await SettleAsync(window);
+                Require(!CanLink() && !pane.GetVisualDescendants().OfType<ToggleSwitch>().Any(),
+                    "Linked device settings have no pairing or sync controls.");
+                Capture(window, captures, $"devices-{theme}.png");
+            }
         }
         finally { AccountAvailability.SetDebugOverride(false); }
     }
@@ -7881,13 +7895,14 @@ internal static partial class Program
                     linkedAccountBtns.Any(b => AutomationProperties.GetName(b) == AccountHost.EraseDeviceButtonText),
                 "Linked device Account settings hides Delete account and shows Erase this device & revoke access.");
             Capture(window, captures, "m1-settings-account-linked.png");
-            linkedShell.SelectSettings(SettingsSection.CloudSync);
+            linkedShell.SelectSettings(SettingsSection.Devices);
             await SettleAsync(window);
-            var multiSyncToggle = linkedSettingsPane.GetVisualDescendants().OfType<ToggleSwitch>()
-                .Single(t => AutomationProperties.GetName(t) == "Online sync");
-            Require(multiSyncToggle.IsChecked == true && !multiSyncToggle.IsEnabled,
-                "Online sync is ON and locked while multiple devices are linked.");
-            Capture(window, captures, "m1-settings-online-sync-multi.png");
+            Require(!linkedSettingsPane.GetVisualDescendants().OfType<ToggleSwitch>().Any() &&
+                !linkedSettingsPane.GetVisualDescendants().OfType<Button>().Any(b =>
+                    AutomationProperties.GetName(b) is string name &&
+                    (name.StartsWith("Remove ", StringComparison.Ordinal) || name.Contains("Revoke all") ||
+                     name.Contains("Show details"))), "Linked devices show a read-only list.");
+            Capture(window, captures, "m1-settings-linked-devices.png");
 
             var linkedLogin = new LoginView();
             host = new AccountHost(linkedLogin, linkedDir, new Uri("https://yinwyr.test"), _ => null, true,

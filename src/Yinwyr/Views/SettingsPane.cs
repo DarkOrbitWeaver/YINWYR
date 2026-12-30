@@ -346,7 +346,6 @@ internal sealed class SettingsPane : UserControl
         SettingsSection.Account => "Account",
         SettingsSection.Privacy => "Privacy",
         SettingsSection.Devices => "Devices",
-        SettingsSection.CloudSync => "Online sync",
         SettingsSection.Notifications => "Notifications & sounds",
         SettingsSection.Appearance => "Appearance",
         SettingsSection.Storage => "Storage",
@@ -367,9 +366,6 @@ internal sealed class SettingsPane : UserControl
                 break;
             case SettingsSection.Devices:
                 BuildDevices();
-                break;
-            case SettingsSection.CloudSync:
-                BuildCloudSync();
                 break;
             case SettingsSection.Notifications:
                 BuildNotifications();
@@ -830,8 +826,6 @@ internal sealed class SettingsPane : UserControl
         bool canManage = AccountAvailability.CanLinkDevices && serviceAuthenticated &&
             snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice);
         var otherDevices = snapshot.Devices.Where(d => !d.IsCurrentDevice).ToList();
-        var revokeAll = IconActionButton("Revoke all other devices", Icons.ShieldAlert, () => RevokeAllDevicesRequested?.Invoke(), danger: true);
-        if (!canManage || !AccountAvailability.CanSendMessages || otherDevices.All(d => d.PendingRemoval)) revokeAll.IsEnabled = false;
         if (snapshot.Devices.Count == 0)
             list.Children.Add(Note("No linked devices"));
         foreach (var d in snapshot.Devices.OrderByDescending(d => d.IsCurrentDevice))
@@ -859,73 +853,33 @@ internal sealed class SettingsPane : UserControl
                 d.IsApprovingDevice ? "Approving device" : "Linked";
             details.Children.Add(Note(status));
             details.Children.Add(Note($"Added {d.AddedDate}"));
-            if (d.IsApprovingDevice && !d.PendingRemoval)
-                details.Children.Add(Note("Can approve new devices, remove linked devices and delete the account."));
             Grid.SetColumn(details, 1);
             row.Children.Add(details);
-            var arrow = new ContentControl
-            {
-                Content = Icons.Stroke(Icons.ChevronDown, 16, SecondaryBrush),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(arrow, 2);
-            row.Children.Add(arrow);
-
-            var activity = new StackPanel
-            {
-                IsVisible = false, Spacing = 6, Margin = new Thickness(54, 0, 0, 12)
-            };
-            if (!string.IsNullOrWhiteSpace(d.LastChecked) &&
-                !string.Equals(d.LastChecked, "Not checked", StringComparison.OrdinalIgnoreCase))
-                activity.Children.Add(Note($"Last checked {d.LastChecked}"));
-            var expand = new Button { Content = row, MinHeight = 64 };
-            expand.Classes.Add("list-row");
-            AutomationProperties.SetName(expand, $"{d.Label}, {status}. Show details");
-            expand.Click += (_, _) =>
-            {
-                activity.IsVisible = !activity.IsVisible;
-                arrow.Content = Icons.Stroke(activity.IsVisible ? Icons.ChevronUp : Icons.ChevronDown, 16, SecondaryBrush);
-                AutomationProperties.SetName(expand, $"{d.Label}, {status}. {(activity.IsVisible ? "Hide" : "Show")} details");
-            };
             if (canManage && !d.IsCurrentDevice && !d.PendingRemoval)
             {
-                var remove = new Button { Content = "Remove device", HorizontalAlignment = HorizontalAlignment.Left, MinHeight = 44 };
+                var remove = new Button { Content = "Remove", VerticalAlignment = VerticalAlignment.Center, MinHeight = 44 };
                 remove.Classes.Add("secondary");
                 AutomationProperties.SetName(remove, $"Remove {d.Label}");
                 remove.Click += (_, _) => RevokeDeviceRequested?.Invoke(d.Id);
-                activity.Children.Add(remove);
+                Grid.SetColumn(remove, 2);
+                row.Children.Add(remove);
             }
-            list.Children.Add(expand);
-            list.Children.Add(activity);
+            list.Children.Add(row);
             list.Children.Add(new Border { Height = 1, Background = DividerBrush });
         }
 
-        var (syncOn, syncNote) = OnlineSyncState();
-        if (syncOn)
-        {
-            var syncToggle = new ToggleSwitch
-            {
-                IsChecked = true, OnContent = "", OffContent = "", IsEnabled = false
-            };
-            AutomationProperties.SetName(syncToggle, "Online sync");
-            list.Children.Add(SettingRow("Online sync", syncToggle));
-            list.Children.Add(Note(syncNote));
-        }
-        else
-        {
-            list.Children.Add(KeyValueRow("Online sync", "Off"));
-            list.Children.Add(Note(syncNote));
-        }
+        if (snapshot.Devices.Count(d => !d.PendingRemoval && !d.AwaitingOwnerAdmission) > 1 &&
+            !snapshot.SyncEnabled)
+            list.Children.Add(Note("Device sync is off."));
 
-        if (AccountAvailability.CanLinkDevices && serviceAuthenticated &&
-            snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice))
+        if (canManage)
         {
             if (snapshot.Devices.Count < ControlChainState.MaxDevicesPerAccount)
                 list.Children.Add(IconActionButton("Link a device", Icons.QrCode, () => LinkDeviceRequested?.Invoke()));
             else if (snapshot.Devices.Any(d => d.PendingRemoval))
-                list.Children.Add(Note("Wait for device removal to finish before linking another device."));
+                list.Children.Add(Note("Device removal in progress."));
             else
-                list.Children.Add(Note($"You have {ControlChainState.MaxDevicesPerAccount} devices. Remove one before linking another."));
+                list.Children.Add(Note("Remove a device to link another."));
         }
         if (AccountAvailability.CanLinkDevices && serviceAuthenticated &&
             snapshot.Devices.Any(d => d.IsCurrentDevice && d.AwaitingOwnerAdmission && !d.PendingRemoval))
@@ -933,51 +887,13 @@ internal sealed class SettingsPane : UserControl
             list.Children.Add(IconActionButton("Finish linking this device", Icons.Devices, () => JoinOwnerGroupRequested?.Invoke()));
         }
 
-        if (otherDevices.Any(d => !d.PendingRemoval))
-        {
-            list.Children.Add(revokeAll);
-            if (canManage && AccountAvailability.CanSendMessages)
-                list.Children.Add(Note("Removes every other device from this account. This device stays linked. Use it if a device was lost or compromised."));
-            else
-                list.Children.Add(Note("Sign in on the approving device to remove other devices."));
-        }
+        if (canManage && AccountAvailability.CanSendMessages && otherDevices.Any(d => !d.PendingRemoval))
+            list.Children.Add(IconActionButton("Revoke all other devices", Icons.ShieldAlert,
+                () => RevokeAllDevicesRequested?.Invoke(), danger: true));
 
         body.Children.Add(list);
     }
 
-    private (bool On, string Note) OnlineSyncState()
-    {
-        int activeDevices = snapshot.Devices.Count(d => !d.PendingRemoval && !d.AwaitingOwnerAdmission);
-        bool currentAwaiting = snapshot.Devices.Any(d => d.IsCurrentDevice && d.AwaitingOwnerAdmission);
-        bool on = snapshot.SyncEnabled && !currentAwaiting && activeDevices > 1;
-        string note = currentAwaiting
-            ? "Finishes when this device finishes linking."
-            : on ? "Always on with more than one device. This can't be changed here."
-            : activeDevices <= 1 ? "Turns on when you link another device."
-            : "Off for this account.";
-        return (on, note);
-    }
-
-    private void BuildCloudSync()
-    {
-        var (on, note) = OnlineSyncState();
-        if (!on)
-        {
-            body.Children.Add(KeyValueRow("Online sync", "Off"));
-            body.Children.Add(Note(note));
-            return;
-        }
-        var toggle = new ToggleSwitch
-        {
-            IsChecked = true,
-            OnContent = "",
-            OffContent = "",
-            IsEnabled = false
-        };
-        AutomationProperties.SetName(toggle, "Online sync");
-        body.Children.Add(SettingRow("Online sync", toggle));
-        body.Children.Add(Note(note));
-    }
 
     private void BuildNotifications()
     {
@@ -1026,7 +942,7 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(soundRow);
         body.Children.Add(previewsRow);
         if (OperatingSystem.IsAndroid() && notificationEnabled && notificationPermissionGranted)
-            body.Children.Add(Note("After restarting your phone, open YINWYR to resume delivery."));
+            body.Children.Add(Note("Open YINWYR after restarting to resume delivery."));
         if (OperatingSystem.IsAndroid() && notificationPermissionRequired && !notificationPermissionGranted)
         {
             body.Children.Add(Note("Blocked in Android settings."));
@@ -1244,7 +1160,7 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(KeyValueRow("Vault file", FormatBytes(usage.VaultBytes)));
         string files = usage.DownloadCount == 1 ? "1 file" : $"{usage.DownloadCount:N0} files";
         body.Children.Add(KeyValueRow("Cached downloads", usage.DownloadCount == 0 ? files : $"{files} · {FormatBytes(usage.DownloadBytes)}"));
-        body.Children.Add(Note("Clearing cached files leaves your messages and copies saved outside YINWYR."));
+        body.Children.Add(Note("Messages and files saved outside YINWYR stay."));
         if (usage.DownloadCount > 0)
             body.Children.Add(ActionButton("Clear cached downloads", () => ClearDownloadsRequested?.Invoke()));
     }
