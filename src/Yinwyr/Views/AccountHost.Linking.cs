@@ -492,7 +492,7 @@ public sealed partial class AccountHost
             {
                 step = "complete";
                 bool completed = await CompleteNewDeviceFromDropAsync(wire, creds, readyAccount, savedCommitment, readyReply, ct).ConfigureAwait(false);
-                if (completed) return;
+                if (completed || vault?.HasAccount() == true) return;
             }
             byte[]? accountId = knownAccountId ?? initialPoll.AccountId;
             if (accountId is not { Length: 32 })
@@ -774,21 +774,90 @@ public sealed partial class AccountHost
                 // Admission is already saved. The relay drops an unconsumed reply at expiry.
             }
 
-            await SetStepAsync("Opening chats...");
-            await Dispatcher.UIThread.InvokeAsync(async () =>
-            {
-                if (ct.IsCancellationRequested || stopped || stopping) return;
-                ClearLinkPage();
-                Store().SetSignedOut(false);
-                await OpenWorkspaceAsync(CancellationToken.None, authenticated: true);
-            });
-            return true;
+            return await OpenWorkspaceAfterLinkAsync();
         }
         finally
         {
             CryptographicOperations.ZeroMemory(approval);
             CryptographicOperations.ZeroMemory(welcome);
         }
+    }
+
+    // Opening chats gets its own budget, separate from the two 45 second admission
+    // budgets above. Approval and owner admission are already saved when this runs,
+    // so a retry here only opens the workspace again. It never admits the device twice.
+    private async Task<bool> OpenWorkspaceAfterLinkAsync()
+    {
+        while (!stopped && !stopping)
+        {
+            bool timedOut = false;
+            Exception? failure = null;
+            bool opened = false;
+            using (var budget = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+            {
+                try
+                {
+                    await Dispatcher.UIThread.InvokeAsync(async () =>
+                    {
+                        if (stopped || stopping) return;
+                        Content = Page("Finishing setup", "",
+                            Note("Device approved\nConnected\nOpening chats..."), Progress());
+                        ClearLinkPage();
+                        Store().SetSignedOut(false);
+                        await OpenWorkspaceAsync(budget.Token, authenticated: true);
+                        opened = true;
+                    }).ConfigureAwait(false);
+                    if (!opened) return false;
+                    return true;
+                }
+                catch (OperationCanceledException) when (budget.IsCancellationRequested)
+                {
+                    timedOut = true;
+                }
+                catch (Exception ex) when (ex is CryptographicException or IOException or InvalidOperationException or
+                    InvalidDataException or Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException)
+                {
+                    failure = ex;
+                }
+            }
+            if (stopped || stopping) return false;
+            System.Diagnostics.Trace.TraceWarning(timedOut
+                ? "Link workspace open timed out after admission."
+                : $"Link workspace open failed after admission ({failure!.GetType().Name}).");
+            if (!await ShowWorkspaceOpenStalledAsync(timedOut).ConfigureAwait(false)) return false;
+        }
+        return false;
+    }
+
+    private async Task<bool> ShowWorkspaceOpenStalledAsync(bool timedOut)
+    {
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var retry = Primary("Try again");
+            var cancel = Link("Cancel setup");
+            retry.Click += (_, _) =>
+            {
+                retry.IsEnabled = false;
+                retry.Content = "Opening chats...";
+                cancel.IsEnabled = false;
+                done.TrySetResult(true);
+            };
+            cancel.Click += (_, _) =>
+            {
+                retry.IsEnabled = false;
+                cancel.IsEnabled = false;
+                ClearLinkPage();
+                ShowEntry("This device is linked. Sign in to open your chats.", allowAutoOpen: false);
+                done.TrySetResult(false);
+            };
+            Content = Page("Finishing setup", "",
+                Note("Device approved\nConnected"),
+                Note(timedOut ? "Opening chats took too long." : "Opening chats couldn't finish."),
+                retry, cancel);
+            Touch();
+        });
+        return await done.Task.ConfigureAwait(false);
     }
 
     private void ShowNewDeviceJoinQr()
