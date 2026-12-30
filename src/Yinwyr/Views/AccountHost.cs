@@ -709,24 +709,60 @@ public sealed partial class AccountHost : UserControl
 
             var error = ErrorNote();
             var create = Primary("Create account");
-            RadioButton PrivacyChoice(string label, string detail)
+            RadioButton PrivacyChoice(string label, string detail, string artworkName)
             {
                 var title = Note(label);
                 title.Foreground = Palette.Primary;
                 title.FontWeight = FontWeight.SemiBold;
+                title.TextAlignment = TextAlignment.Center;
+                var art = new Image { Name = artworkName, Height = 76, Stretch = Stretch.Uniform };
+                var check = new ContentControl
+                {
+                    Content = Icons.Stroke(Icons.Check, 16, Palette.Primary),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Top
+                };
+                var card = new Border
+                {
+                    CornerRadius = new CornerRadius(16), Padding = new Thickness(10, 10, 10, 14),
+                    BorderThickness = new Thickness(1),
+                    Child = new StackPanel
+                    {
+                        Spacing = 4,
+                        Children = { new Grid { Children = { art, check } }, title }
+                    }
+                };
                 var choice = new RadioButton
                 {
                     GroupName = "SignupPrivacy",
-                    MinHeight = 48,
-                    Content = new StackPanel { Children = { title, Note(detail) } }
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Stretch,
+                    Template = new Avalonia.Controls.Templates.FuncControlTemplate<RadioButton>((_, _) => card)
                 };
+                void Paint()
+                {
+                    bool selected = choice.IsChecked == true;
+                    check.IsVisible = selected;
+                    card.BorderBrush = selected || choice.IsFocused ? Palette.Primary : Palette.StrongBorder;
+                    card.Background = selected ? Palette.Selected : choice.IsPointerOver ? Palette.Hover : Palette.Panel;
+                }
+                choice.IsCheckedChanged += (_, _) => Paint();
+                choice.GotFocus += (_, _) => Paint();
+                choice.LostFocus += (_, _) => Paint();
+                choice.PointerEntered += (_, _) => Paint();
+                choice.PointerExited += (_, _) => Paint();
+                Paint();
                 AutomationProperties.SetName(choice, label);
                 AutomationProperties.SetHelpText(choice, detail);
                 return choice;
             }
 
-            var normal = PrivacyChoice("Normal user", "Friends see when you're online.");
-            var careful = PrivacyChoice("High risk user", "Hide online status and typing.");
+            var normal = PrivacyChoice("Normal user", "Friends see when you're online.", "NormalUserArt");
+            var careful = PrivacyChoice("High risk user", "Hide online status and typing.", "HighRiskUserArt");
+            var choices = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 10 };
+            Grid.SetColumn(careful, 1);
+            choices.Children.Add(normal);
+            choices.Children.Add(careful);
             normal.IsChecked = restrictActivity == false;
             careful.IsChecked = restrictActivity == true;
             create.IsEnabled = restrictActivity.HasValue;
@@ -786,7 +822,7 @@ public sealed partial class AccountHost : UserControl
             name.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Submit(); e.Handled = true; } };
 
             Content = Page("Name and privacy", "Step 3 of 3",
-                nameRow, normal, careful, error, create, back);
+                nameRow, choices, error, create, back);
             Touch();
             FocusEntryPage(() => { name.Focus(); name.SelectAll(); });
         }
