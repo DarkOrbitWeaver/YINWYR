@@ -76,6 +76,10 @@ public sealed partial class AccountLifecycle
                 var updated = vault.LoadAccountState() ?? throw new InvalidDataException("Recovered account missing.");
                 try { Activate(updated, enrollment, session, true, token); }
                 finally { ClearAccountSecrets(updated); }
+                // Recovery cannot bring back privacy choices kept on other
+                // devices. Start restrictive without repeating the chooser;
+                // each control stays changeable locally in Settings.
+                vault.SetEnrollmentPrivacy(true);
             }
             finally
             {

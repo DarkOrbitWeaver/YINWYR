@@ -93,6 +93,11 @@ public sealed partial class AccountLifecycle
             var enrollment = vault.LoadEnrollment() ?? throw new InvalidDataException("Linked enrollment missing.");
             try { Activate(stored, enrollment, linked.Session, true, token); }
             finally { ClearAccountSecrets(stored); CryptographicOperations.ZeroMemory(enrollment.InboxWriteCapability); }
+            // A linked device starts from the restrictive defaults, before any
+            // presence or typing is shared. The privacy chooser runs only at
+            // account creation and no category crosses the link, so each control
+            // stays a local Settings choice on this device.
+            vault.SetEnrollmentPrivacy(true);
             return true;
         }, ct);
     }

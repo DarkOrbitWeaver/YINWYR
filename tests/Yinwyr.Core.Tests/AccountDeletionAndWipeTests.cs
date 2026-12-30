@@ -91,6 +91,36 @@ public sealed class AccountDeletionAndWipeTests
     }
 
     [Fact]
+    public async Task LinkedDeviceStartsWithRestrictivePrivacy()
+    {
+        using var service = new ContactServiceFixture();
+        await using var pc = await service.CreateAccountAsync("mira");
+        await using var phone = await service.LinkDeviceAsync(pc);
+
+        var state = phone.Vault.ReadPrivacyPreferences();
+        Assert.True(state.ProtectScreenContent);
+        Assert.True(state.VerifyDownloads);
+        Assert.False(state.ShowTypingIndicators);
+        Assert.False(state.ShowGroupTypingIndicators);
+        Assert.Equal(OnlineStatusVisibility.Nobody, state.OnlineStatusVisibility);
+    }
+
+    [Fact]
+    public async Task RecoveredDeviceStartsWithRestrictivePrivacy()
+    {
+        using var service = new ContactServiceFixture();
+        await using var pc = await service.CreateAccountAsync("mira");
+        await using var recovered = await service.RecoverAsync(pc);
+
+        var state = recovered.Vault.ReadPrivacyPreferences();
+        Assert.True(state.ProtectScreenContent);
+        Assert.True(state.VerifyDownloads);
+        Assert.False(state.ShowTypingIndicators);
+        Assert.False(state.ShowGroupTypingIndicators);
+        Assert.Equal(OnlineStatusVisibility.Nobody, state.OnlineStatusVisibility);
+    }
+
+    [Fact]
     public void LockScreenAccountNameDefaultsOffAndPersistsAcrossReopen()
     {
         var dir = Directory.CreateTempSubdirectory("yinwyr-lock-privacy-");

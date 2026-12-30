@@ -186,6 +186,9 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
                         enrollment.PasswordSalt, enrollment.PasswordIterations, device, token).ConfigureAwait(false);
                 }
                 Activate(account, enrollment, session, true, token);
+                if (payload.Operation == ControlRecordType.RecoveryReset)
+                    // Resumed recovery: same restrictive start as RecoverAccountAsync.
+                    vault.SetEnrollmentPrivacy(true);
                 return true;
             }
 
