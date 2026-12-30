@@ -2153,24 +2153,33 @@ public sealed partial class AppShellView : UserControl
         };
         var items = new AvaloniaList<ListRow>();
         var listRows = CreateRowList(items);
-        var addFriendButton = new Button
+        Button HeaderAction(string label, string icon, bool visible)
         {
-            IsVisible = false,
-            Padding = new Thickness(11, 7),
-            MinHeight = OperatingSystem.IsAndroid() ? 48 : 36,
-            Content = new StackPanel
+            var button = new Button
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                Children =
+                IsVisible = visible,
+                Padding = new Thickness(11, 7),
+                MinHeight = OperatingSystem.IsAndroid() ? 48 : 36,
+                Content = new StackPanel
                 {
-                    Icons.Stroke(Icons.UserPlus, 15, PrimaryBrush),
-                    new TextBlock { Text = "Add friend", FontSize = 13, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center }
+                    Orientation = Orientation.Horizontal, Spacing = 6,
+                    Children =
+                    {
+                        Icons.Stroke(icon, 15, PrimaryBrush),
+                        new TextBlock
+                        {
+                            Text = label, FontSize = 13, FontWeight = FontWeight.Medium,
+                            Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center
+                        }
+                    }
                 }
-            }
-        };
-        addFriendButton.Classes.Add("secondary");
-        AutomationProperties.SetName(addFriendButton, "Add friend");
+            };
+            button.Classes.Add("secondary");
+            AutomationProperties.SetName(button, label);
+            return button;
+        }
+
+        var addFriendButton = HeaderAction("Add friend", Icons.UserPlus, false);
         addFriendButton.Click += (_, _) => ShowAddFriendSheet();
 
 
@@ -2201,15 +2210,7 @@ public sealed partial class AppShellView : UserControl
             Margin = new Thickness(16, 16, 16, 10)
         };
         listHeaderGrid.Children.Add(listHeading);
-        var newGroupButton = new Button
-        {
-            IsVisible = target == AppRoute.Messages,
-            Padding = new Thickness(11, 7),
-            MinHeight = OperatingSystem.IsAndroid() ? 48 : 36,
-            Content = new TextBlock { Text = "New group", FontSize = 13, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center }
-        };
-        newGroupButton.Classes.Add("secondary");
-        AutomationProperties.SetName(newGroupButton, "New group");
+        var newGroupButton = HeaderAction("New group", Icons.Friends, target == AppRoute.Messages);
         newGroupButton.Click += (_, _) => ShowNewGroupSheet();
         var headerActionHost = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { newGroupButton, addFriendButton, lockNowTopButton } };
         Grid.SetColumn(headerActionHost, 1);
