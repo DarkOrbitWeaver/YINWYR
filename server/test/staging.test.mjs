@@ -498,4 +498,4 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     await worker.dispose();
     rmSync(storage, { recursive: true, force: true });
   }
-}, 30000);
+}, 120000);

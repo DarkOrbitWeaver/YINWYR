@@ -106,6 +106,7 @@ internal static class InstallerCore
         }
 
         var manifest = ReadManifest() ?? throw new InvalidDataException("Setup payload manifest is missing.");
+        CheckInstalledVersion(paths, manifest.Version);
         using var zipStream = typeof(InstallerCore).Assembly.GetManifestResourceStream(PayloadResource)
             ?? throw new InvalidDataException("Setup payload archive is missing.");
         progress.Report(new("Checking files...", 0, manifest.Files.Count + 2));
@@ -182,7 +183,10 @@ internal static class InstallerCore
             if (Directory.Exists(backupDir))
             {
                 try { RemoveTreeSafe(backupDir); }
-                catch (IOException) { }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Trace.TraceWarning($"Previous install cleanup failed: {ex.GetType().Name}.");
+                }
             }
 
             if (createStartMenu)
@@ -225,6 +229,13 @@ internal static class InstallerCore
         if (File.Exists(paths.ShortcutPath)) { File.Delete(paths.ShortcutPath); removedShortcut = true; }
         if (File.Exists(paths.DesktopShortcutPath)) { File.Delete(paths.DesktopShortcutPath); removedShortcut = true; }
         if (removedShortcut) ShellShortcut.NotifyShellChanged();
+        if (paths == SetupPaths.Default())
+        {
+            using var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
+            if (run?.GetValue("YINWYR") is string command &&
+                string.Equals(command, $"\"{paths.Executable}\" --tray", StringComparison.OrdinalIgnoreCase))
+                run.DeleteValue("YINWYR", throwOnMissingValue: false);
+        }
         RemoveUninstallRegistration(paths);
 
         progress.Report(new("Removing selected local data...", 1, 3));
@@ -295,6 +306,50 @@ internal static class InstallerCore
         key.SetValue("QuietUninstallString", $"\"{paths.Uninstaller}\" --uninstall --silent");
         key.SetValue("NoModify", 1, RegistryValueKind.DWord);
         key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+    }
+
+    private static void CheckInstalledVersion(SetupPaths paths, string incoming)
+    {
+        if (!File.Exists(paths.Executable)) return;
+        using var key = Registry.CurrentUser.OpenSubKey(paths.UninstallKey);
+        if (key?.GetValue("InstallLocation") is not string location ||
+            !string.Equals(Path.GetFullPath(location), Path.GetFullPath(paths.AppDir), StringComparison.OrdinalIgnoreCase) ||
+            key.GetValue("DisplayVersion") is not string installed)
+            throw new IOException("Couldn't verify the installed version. Check your installation before updating.");
+        if (CompareVersions(installed, incoming) > 0)
+            throw new IOException("A newer version of YINWYR is already installed.");
+    }
+
+    internal static int CompareVersions(string installed, string incoming)
+    {
+        static (Version Core, string[] Labels) Parse(string text)
+        {
+            string[] parts = text.Split('-', 2);
+            string[] labels = parts.Length == 1 ? [] : parts[1].Split('.');
+            if (!Version.TryParse(parts[0], out var core) || core.Build < 0 || core.Revision >= 0 ||
+                core.ToString() != parts[0] || labels.Any(label => label.Length == 0 ||
+                    label.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-')))
+                throw new InvalidDataException("Couldn't compare YINWYR versions.");
+            return (core, labels);
+        }
+
+        var left = Parse(installed);
+        var right = Parse(incoming);
+        int order = left.Core.CompareTo(right.Core);
+        if (order != 0) return order;
+        // Stable releases follow prereleases of the same version.
+        if (left.Labels.Length == 0 || right.Labels.Length == 0)
+            return right.Labels.Length.CompareTo(left.Labels.Length);
+        for (int i = 0; i < Math.Min(left.Labels.Length, right.Labels.Length); i++)
+        {
+            string a = left.Labels[i], b = right.Labels[i];
+            if (a == b) continue;
+            bool numeric = a.All(char.IsAsciiDigit);
+            if (numeric != b.All(char.IsAsciiDigit)) return numeric ? -1 : 1;
+            if (numeric && a.Length != b.Length) return a.Length.CompareTo(b.Length);
+            return string.CompareOrdinal(a, b);
+        }
+        return left.Labels.Length.CompareTo(right.Labels.Length);
     }
 
     private static void RemoveUninstallRegistration(SetupPaths paths)

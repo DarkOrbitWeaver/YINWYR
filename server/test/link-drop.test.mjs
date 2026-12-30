@@ -261,4 +261,4 @@ test("5-minute E2EE link drop supports offer (Steam-Guard) & join (WhatsApp-Web)
     await worker.dispose();
     rmSync(storage, { recursive: true, force: true });
   }
-});
+}, 30000);

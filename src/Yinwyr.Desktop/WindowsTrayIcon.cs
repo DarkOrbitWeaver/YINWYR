@@ -81,7 +81,7 @@ internal static class DesktopPreferencesStore
             if (!string.IsNullOrWhiteSpace(exe))
                 key.SetValue(RunValueName, $"\"{exe}\" --tray");
         }
-        catch { }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"Startup registration failed: {ex.GetType().Name}."); }
     }
 }
 

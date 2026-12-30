@@ -1,0 +1,47 @@
+# Per-commit verification. It runs the same server and core gates as the release
+# workflow, on every push to main and every pull request, and produces no artifacts.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  NuGetAudit: 'true'
+  NuGetAuditMode: all
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "26.15.0"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Prepare test fixtures
+        shell: pwsh
+        run: ./scripts/Prepare-TestFixtures.ps1
+      - name: Core tests (Release)
+        run: dotnet test tests/Yinwyr.Core.Tests -c Release -p:RestoreLockedMode=true '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
