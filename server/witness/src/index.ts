@@ -30,6 +30,13 @@ const MAX_CONTROL_RECORD_BYTES = 131072;
 const MAX_CONTROL_LOG_BYTES = 16_000_000;
 const PAGE_LIMIT = 32;
 const MAX_PAGES = 128;
+const MAX_BATCH_ENTRIES = 8;
+const BATCH_OK = 0;
+const BATCH_ACCOUNT_NOT_FOUND = 1;
+const BATCH_LOG_VERIFICATION_FAILED = 2;
+const BATCH_HEAD_MISMATCH = 3;
+const BATCH_UPSTREAM_UNAVAILABLE = 4;
+const BATCH_HIGH_WATER_CONFLICT = 5;
 
 const PROTECTED_HEADER = encodeCbor(new Map<number, CborValue>([
   [1, -48],
@@ -409,6 +416,131 @@ function textResponse(status: number, message: string): Response {
   });
 }
 
+interface HeadOutcome {
+  status: number;
+  head?: VerifiedHead;
+  nowSec?: number;
+}
+
+// One account, verified from the operator's own control log. The batch route runs this once
+// per entry, so an entry that fails never stands in for an entry that passed.
+async function verifyAccountHead(env: WitnessEnv, accountId: Uint8Array, expectedHead: Uint8Array): Promise<HeadOutcome> {
+  const records = await fetchControlLog(env.YINWYR_MAIN_ORIGIN, accountId);
+  if (records === null) return { status: BATCH_UPSTREAM_UNAVAILABLE };
+  if (records.length === 0) return { status: BATCH_ACCOUNT_NOT_FOUND };
+  const head = await verifyControlLog(accountId, records);
+  if (!head) return { status: BATCH_LOG_VERIFICATION_FAILED };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  // The recorded head moves even when the caller expected something else, so a stale caller
+  // cannot hold the witness row back.
+  if (!await advanceHighWater(env.YINWYR_WITNESS_DB, head, nowSec)) return { status: BATCH_HIGH_WATER_CONFLICT };
+  if (!equalBytes(head.headDigest, expectedHead)) return { status: BATCH_HEAD_MISMATCH };
+  return { status: BATCH_OK, head, nowSec };
+}
+
+async function signHead(env: WitnessEnv, head: VerifiedHead, nonce: Uint8Array, nowSec: number): Promise<Uint8Array> {
+  const signingKey = await getSigningKey(env);
+  return new Uint8Array(await crypto.subtle.sign("ML-DSA-44", signingKey, encodeWitnessBody(head, nonce, nowSec)));
+}
+
+// The single-account commitment. A batch entry carries these exact bytes, so a client checks
+// every entry with the same decoder and the same signature test.
+function encodeHeadCommitment(head: VerifiedHead, nonce: Uint8Array, nowSec: number, sig: Uint8Array): Uint8Array {
+  return encodeCbor(new Map<number, CborValue>([
+    [1, head.accountId],
+    [2, head.recoveryGeneration],
+    [3, head.sequence],
+    [4, head.headDigest],
+    [5, head.deletionFloor],
+    [7, nonce],
+    [8, nowSec],
+    [9, sig],
+  ]));
+}
+
+async function handleSingleHead(request: Request, env: WitnessEnv): Promise<Response> {
+  const raw = await readBounded(request.body, MAX_REQUEST_BYTES);
+  if (!raw) return textResponse(400, "Invalid request");
+
+  let reqMap: Map<number, CborValue>;
+  try {
+    reqMap = decodeCborIntMap(raw);
+  } catch {
+    return textResponse(400, "Invalid CBOR");
+  }
+
+  const accountId = reqMap.get(1);
+  const expectedHead = reqMap.get(2);
+  const nonce = reqMap.get(3);
+  if (reqMap.size !== 3 || !isBytes(accountId, 32) || !isBytes(expectedHead, 48) || !isBytes(nonce, 16)) {
+    return textResponse(400, "Invalid witness request");
+  }
+
+  const outcome = await verifyAccountHead(env, accountId, expectedHead);
+  if (outcome.status === BATCH_ACCOUNT_NOT_FOUND) return textResponse(404, "Account not found");
+  if (outcome.status === BATCH_UPSTREAM_UNAVAILABLE) return textResponse(502, "Upstream unavailable");
+  if (outcome.status === BATCH_HEAD_MISMATCH) return textResponse(409, "Expected head mismatch");
+  if (outcome.status === BATCH_HIGH_WATER_CONFLICT) return textResponse(409, "Control log conflict or rollback detected");
+  if (outcome.status !== BATCH_OK || !outcome.head) return textResponse(409, "Control log verification failed");
+
+  const nowSec = outcome.nowSec as number;
+  const sig = await signHead(env, outcome.head, nonce, nowSec);
+  return cborResponse(200, encodeHeadCommitment(outcome.head, nonce, nowSec, sig));
+}
+
+async function handleHeadBatch(request: Request, env: WitnessEnv): Promise<Response> {
+  const raw = await readBounded(request.body, MAX_REQUEST_BYTES);
+  if (!raw) return textResponse(400, "Invalid request");
+
+  let reqMap: Map<number, CborValue>;
+  try {
+    reqMap = decodeCborIntMap(raw);
+  } catch {
+    return textResponse(400, "Invalid CBOR");
+  }
+
+  const listed = reqMap.get(1);
+  if (reqMap.size !== 1 || !Array.isArray(listed) || listed.length === 0 || listed.length > MAX_BATCH_ENTRIES) {
+    return textResponse(400, "Invalid witness batch");
+  }
+
+  const entries: Array<{ accountId: Uint8Array; expectedHead: Uint8Array; nonce: Uint8Array }> = [];
+  const seen = new Set<string>();
+  for (const item of listed) {
+    if (!(item instanceof Map) || item.size !== 3) return textResponse(400, "Invalid witness batch entry");
+    const accountId = item.get(1);
+    const expectedHead = item.get(2);
+    const nonce = item.get(3);
+    if (!isBytes(accountId, 32) || !isBytes(expectedHead, 48) || !isBytes(nonce, 16)) {
+      return textResponse(400, "Invalid witness batch entry");
+    }
+    // Two entries for one account would move the same row twice and let reply order decide.
+    const accountHex = toHex(accountId);
+    if (seen.has(accountHex)) return textResponse(400, "Duplicate account in batch");
+    seen.add(accountHex);
+    entries.push({ accountId, expectedHead, nonce });
+  }
+
+  // Entries come back in request order. One failing account does not stop the others.
+  const results: CborValue[] = [];
+  for (const entry of entries) {
+    const outcome = await verifyAccountHead(env, entry.accountId, entry.expectedHead);
+    if (outcome.status !== BATCH_OK || !outcome.head) {
+      results.push(new Map<number, CborValue>([[1, outcome.status], [2, entry.accountId]]));
+      continue;
+    }
+    const nowSec = outcome.nowSec as number;
+    const sig = await signHead(env, outcome.head, entry.nonce, nowSec);
+    results.push(new Map<number, CborValue>([
+      [1, BATCH_OK],
+      [2, entry.accountId],
+      [3, encodeHeadCommitment(outcome.head, entry.nonce, nowSec, sig)],
+    ]));
+  }
+  return cborResponse(200, encodeCbor(new Map<number, CborValue>([[1, results]])));
+}
+
 export default {
   async fetch(request: Request, env: WitnessEnv): Promise<Response> {
     try {
@@ -420,7 +552,9 @@ export default {
         });
       }
 
-      if (url.pathname !== "/v1/witness/head") {
+      const isSingle = url.pathname === "/v1/witness/head";
+      const isBatch = url.pathname === "/v1/witness/heads";
+      if (!isSingle && !isBatch) {
         return textResponse(404, "Not found");
       }
       if (request.method !== "POST") {
@@ -428,6 +562,7 @@ export default {
       }
       const ip = request.headers.get("CF-Connecting-IP");
       if (!ip) return textResponse(503, "Witness unavailable");
+      // The limiter counts requests, so a batch spends one token for every account it carries.
       const { success } = await env.YINWYR_WITNESS_BURST.limit({ key: ip });
       if (!success) {
         const response = textResponse(429, "Too many requests");
@@ -438,54 +573,7 @@ export default {
       if (contentType !== "application/cbor") {
         return textResponse(415, "Unsupported media type");
       }
-
-      const raw = await readBounded(request.body, MAX_REQUEST_BYTES);
-      if (!raw) return textResponse(400, "Invalid request");
-
-      let reqMap: Map<number, CborValue>;
-      try {
-        reqMap = decodeCborIntMap(raw);
-      } catch {
-        return textResponse(400, "Invalid CBOR");
-      }
-
-      const accountId = reqMap.get(1);
-      const expectedHead = reqMap.get(2);
-      const nonce = reqMap.get(3);
-      if (reqMap.size !== 3 || !isBytes(accountId, 32) || !isBytes(expectedHead, 48) || !isBytes(nonce, 16)) {
-        return textResponse(400, "Invalid witness request");
-      }
-
-      const records = await fetchControlLog(env.YINWYR_MAIN_ORIGIN, accountId);
-      if (records === null) return textResponse(502, "Upstream unavailable");
-      if (records.length === 0) return textResponse(404, "Account not found");
-
-      const verified = await verifyControlLog(accountId, records);
-      if (!verified) return textResponse(409, "Control log verification failed");
-
-      const nowSec = Math.floor(Date.now() / 1000);
-      const advanced = await advanceHighWater(env.YINWYR_WITNESS_DB, verified, nowSec);
-      if (!advanced) return textResponse(409, "Control log conflict or rollback detected");
-
-      if (!equalBytes(verified.headDigest, expectedHead)) {
-        return textResponse(409, "Expected head mismatch");
-      }
-
-      const signingKey = await getSigningKey(env);
-      const body = encodeWitnessBody(verified, nonce, nowSec);
-      const sig = new Uint8Array(await crypto.subtle.sign("ML-DSA-44", signingKey, body));
-
-      const resp = encodeCbor(new Map<number, CborValue>([
-        [1, accountId],
-        [2, verified.recoveryGeneration],
-        [3, verified.sequence],
-        [4, verified.headDigest],
-        [5, verified.deletionFloor],
-        [7, nonce],
-        [8, nowSec],
-        [9, sig],
-      ]));
-      return cborResponse(200, resp);
+      return isBatch ? await handleHeadBatch(request, env) : await handleSingleHead(request, env);
     } catch {
       return textResponse(503, "Witness unavailable");
     }

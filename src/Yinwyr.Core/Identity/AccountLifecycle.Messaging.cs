@@ -244,15 +244,24 @@ public sealed partial class AccountLifecycle
             if (requestedPeers is null) nextInboxBatch = (start + completed) % peers.Count;
             completed += batch.Length;
             var ready = new List<DirectInbox>();
-            foreach (var peerId in batch)
+            // One witness request per group of peers instead of one per chat. A group the
+            // witness will not batch falls back to the per-account request inside the fast path.
+            foreach (var group in batch.Chunk(FreshnessEvaluator.MaxAccountsPerBatch))
             {
                 if (busyRetryAfterSeconds.HasValue) break;
-                await TryStepAsync("one conversation", async () =>
+                FreshnessBatch? freshness = null;
+                await TryStepAsync("witness heads", async () =>
+                    freshness = await FetchPeerFreshnessBatchAsync(group, token).ConfigureAwait(false)).ConfigureAwait(false);
+                foreach (var peerId in group)
                 {
-                    var inbox = await PrepareDirectInboxAsync(own, peerId, token).ConfigureAwait(false);
-                    changed |= inbox.SealedPending;
-                    if (vault.HasMlsGroupSession(inbox.GroupId)) ready.Add(inbox);
-                }).ConfigureAwait(false);
+                    if (busyRetryAfterSeconds.HasValue) break;
+                    await TryStepAsync("one conversation", async () =>
+                    {
+                        var inbox = await PrepareDirectInboxAsync(own, peerId, token, freshness).ConfigureAwait(false);
+                        changed |= inbox.SealedPending;
+                        if (vault.HasMlsGroupSession(inbox.GroupId)) ready.Add(inbox);
+                    }).ConfigureAwait(false);
+                }
             }
             if (ready.Count == 0 || busyRetryAfterSeconds.HasValue) continue;
 
@@ -317,11 +326,51 @@ public sealed partial class AccountLifecycle
         return await FinishDirectInboxAsync(own, inbox, null, token).ConfigureAwait(false);
     }
 
+    // Gathers the stored heads for a group of peers, asks the witness once, and evaluates every
+    // entry as soon as the reply lands. An account that cannot be batched is left out, so the
+    // fast path asks for it alone and still fails closed.
+    private async Task<FreshnessBatch?> FetchPeerFreshnessBatchAsync(IReadOnlyList<byte[]> peerIds, CancellationToken ct)
+    {
+        var verifier=witness;
+        if(verifier is null)return null;
+        var requests=new List<WitnessHeadRequest>(peerIds.Count);
+        var prepared=new Dictionary<string,(ControlChainState Chain,PeerCheckpoint Checkpoint)>(StringComparer.Ordinal);
+        foreach (byte[] peerId in peerIds)
+        {
+            var contact=vault.FindContact(peerId);
+            if(contact is null || contact.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))continue;
+            if(vault.ReadPeerCheckpoint(peerId) is not { } checkpoint)continue;
+            var chain=ReplayStoredPeerLog(peerId,RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey),checkpoint);
+            if(chain is null)continue;
+            requests.Add(new WitnessHeadRequest(peerId.ToArray(),chain.HeadDigest,RandomNumberGenerator.GetBytes(16)));
+            prepared[Convert.ToHexString(peerId)]=(chain,checkpoint);
+        }
+        if(requests.Count==0)return null;
+
+        var outcomes=await verifier.FetchFreshCommitmentsAsync(requests,ct).ConfigureAwait(false);
+        if(outcomes is null)return null;
+
+        long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var proofs=new Dictionary<string,FreshnessProof>(StringComparer.Ordinal);
+        for (int i=0;i<requests.Count && i<outcomes.Count;i++)
+        {
+            var outcome=outcomes[i];
+            if(!outcome.AccountId.AsSpan().SequenceEqual(requests[i].AccountId))continue;
+            if(outcome.Status!=WitnessBatchStatus.Verified || outcome.Commitment is null)continue;
+            string hex=Convert.ToHexString(requests[i].AccountId);
+            var (chain,checkpoint)=prepared[hex];
+            proofs[hex]=new FreshnessProof(chain,FreshnessEvaluator.Evaluate(chain,outcome.Commitment,requests[i].Nonce,
+                verifier.WitnessPublicKey,now,checkpoint.WitnessTimestamp,checkpoint.DeletionFloor));
+        }
+        return proofs.Count==0?null:new FreshnessBatch(proofs);
+    }
+
     private sealed record DirectInbox(byte[] PeerId, WitnessedContact Peer, byte[] GroupId, bool SealedPending);
 
-    private async Task<DirectInbox> PrepareDirectInboxAsync(WitnessedDirectory own, byte[] peerId, CancellationToken token)
+    private async Task<DirectInbox> PrepareDirectInboxAsync(WitnessedDirectory own, byte[] peerId, CancellationToken token,
+        FreshnessBatch? batch = null)
     {
-        var peer=await RefreshPeerDirectoryAsync(peerId,token).ConfigureAwait(false);
+        var peer=await RefreshPeerDirectoryAsync(peerId,token,batch).ConfigureAwait(false);
         EnsureContactProofs(own,peer);
         byte[] gid=PairingCeremony.DeriveCanonicalDirectGroupId(own.Chain.AccountId,peerId,own.Chain.RecoveryGeneration,peer.Chain.RecoveryGeneration);
         string gidHex=Convert.ToHexString(gid);

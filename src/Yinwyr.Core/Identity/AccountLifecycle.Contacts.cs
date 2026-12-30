@@ -37,15 +37,15 @@ public sealed partial class AccountLifecycle
         },ct);
     }
 
-    private async Task<WitnessedContact> RefreshPeerDirectoryAsync(byte[] peerId,CancellationToken ct)
+    private async Task<WitnessedContact> RefreshPeerDirectoryAsync(byte[] peerId,CancellationToken ct,FreshnessBatch? batch=null)
     {
         var contact=vault.FindContact(peerId)??throw new InvalidOperationException("Unknown contact.");
         if(contact.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
             throw new CryptographicException("Contact is not independently verified.");
         try
         {
-            return await FetchPeerDirectoryAsync(peerId,RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey),false,ct)
-                .ConfigureAwait(false);
+            return await FetchPeerDirectoryAsync(peerId,RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey),false,ct,
+                batch:batch).ConfigureAwait(false);
         }
         catch(ContactIdentityMismatchException)
         {
@@ -57,8 +57,50 @@ public sealed partial class AccountLifecycle
         }
     }
 
+    // The stored prefix is usable only when it replays to the saved head and still carries the
+    // root fingerprint the person verified. The batch pre-fetch and the fast path share this.
+    private ControlChainState? ReplayStoredPeerLog(byte[] peerId,byte[] fingerprint,PeerCheckpoint checkpoint)
+    {
+        try
+        {
+            var storedLog=vault.LoadPeerControlLog(peerId);
+            if(storedLog.Count==0)return null;
+            var storedChain=ControlChainState.ReplayLog(storedLog);
+            if(!storedChain.AccountId.AsSpan().SequenceEqual(peerId) ||
+                !storedChain.HeadDigest.AsSpan().SequenceEqual(checkpoint.HeadDigest) ||
+                !CryptographicOperations.FixedTimeEquals(RecoveryKeyCodec.ComputeRootFingerprint(storedChain.RecoveryPublicKey),fingerprint))
+                return null;
+            return storedChain;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or CryptographicException)
+        {
+            // Stored prefix unusable; the caller takes the full lookup.
+            return null;
+        }
+    }
+
+    // A head this pass already fetched is used once. Otherwise the witness is asked for this
+    // account alone, which is what a pass that could not batch falls back to.
+    private async Task<FreshnessDecision?> ProofForStoredPeerAsync(HttpFreshnessWitness verifier,byte[] peerId,
+        ControlChainState storedChain,PeerCheckpoint checkpoint,FreshnessBatch? batch,CancellationToken ct)
+    {
+        if(batch?.Take(peerId) is { } batched)
+            return batched.Chain.HeadDigest.AsSpan().SequenceEqual(storedChain.HeadDigest)?batched.Decision:null;
+        try
+        {
+            byte[] nonce=RandomNumberGenerator.GetBytes(16);
+            var commitment=await verifier.FetchFreshCommitmentAsync(peerId,storedChain.HeadDigest,nonce,ct).ConfigureAwait(false);
+            return FreshnessEvaluator.Evaluate(storedChain,commitment,nonce,verifier.WitnessPublicKey,
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds(),checkpoint.WitnessTimestamp,checkpoint.DeletionFloor);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or CryptographicException)
+        {
+            return null;
+        }
+    }
+
     private async Task<WitnessedContact> FetchPeerDirectoryAsync(byte[] peerId,byte[] fingerprint,bool allowNewPin,CancellationToken ct,
-        bool allowBlockedRefresh=false,bool newPersonPin=false)
+        bool allowBlockedRefresh=false,bool newPersonPin=false,FreshnessBatch? batch=null)
     {
         if(peerId.Length!=32||fingerprint.Length!=32)throw new ArgumentException("Full account ID and fingerprint required.");
         var verifier=witness??throw new InvalidOperationException("Independent directory witness unavailable.");
@@ -69,32 +111,12 @@ public sealed partial class AccountLifecycle
         // A new pin always takes the full lookup, because only that path saves it.
         if (checkpoint is not null && !allowNewPin && !newPersonPin)
         {
-            try
+            var storedChain=ReplayStoredPeerLog(peerId,fingerprint,checkpoint);
+            if (storedChain is not null)
             {
-                var storedLog=vault.LoadPeerControlLog(peerId);
-                if (storedLog.Count>0)
-                {
-                    var storedChain=ControlChainState.ReplayLog(storedLog);
-                    long fastNow=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    if (storedChain.AccountId.AsSpan().SequenceEqual(peerId) &&
-                        storedChain.HeadDigest.AsSpan().SequenceEqual(checkpoint.HeadDigest) &&
-                        CryptographicOperations.FixedTimeEquals(RecoveryKeyCodec.ComputeRootFingerprint(storedChain.RecoveryPublicKey),fingerprint))
-                    {
-                        byte[] fastNonce=RandomNumberGenerator.GetBytes(16);
-                        var fastCommitment=await verifier.FetchFreshCommitmentAsync(peerId,storedChain.HeadDigest,fastNonce,ct).ConfigureAwait(false);
-                        if (fastCommitment is not null && fastCommitment.ControlHeadDigest.AsSpan().SequenceEqual(storedChain.HeadDigest))
-                        {
-                            var fastProof=FreshnessEvaluator.Evaluate(storedChain,fastCommitment,fastNonce,verifier.WitnessPublicKey,
-                                fastNow,checkpoint.WitnessTimestamp,checkpoint.DeletionFloor);
-                            if (fastProof.ConfirmsControlHead(storedChain,fastNow))
-                                return new WitnessedContact(storedChain,fastProof);
-                        }
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is InvalidDataException or CryptographicException)
-            {
-                // Stored prefix unusable; fall through to the full lookup.
+                var fastProof=await ProofForStoredPeerAsync(verifier,peerId,storedChain,checkpoint,batch,ct).ConfigureAwait(false);
+                if (fastProof is not null && fastProof.ConfirmsControlHead(storedChain,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                    return new WitnessedContact(storedChain,fastProof);
             }
         }
         var log=await wire.LookupControlLogAsync(peerId,null,ct).ConfigureAwait(false);

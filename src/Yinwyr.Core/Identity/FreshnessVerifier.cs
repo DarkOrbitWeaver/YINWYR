@@ -84,6 +84,24 @@ public sealed class FreshnessDecision
         now >= 0 && issued >= 0 && Math.Abs(now - issued) <= FreshnessEvaluator.ChallengeWindowSeconds;
 }
 
+// One account in a witness batch. The nonce comes from the caller, so a reply entry can only
+// answer the request it belongs to.
+public sealed record WitnessHeadRequest(byte[] AccountId, byte[] ExpectedControlHeadDigest, byte[] Nonce);
+
+// One entry of a batch reply. The commitment is present only when the entry verified, and it
+// carries the same per-account proof and signature the single route returns.
+public sealed record WitnessHeadOutcome(byte[] AccountId, WitnessBatchStatus Status, WitnessHeadCommitment? Commitment);
+
+public enum WitnessBatchStatus
+{
+    Verified = 0,
+    AccountNotFound = 1,
+    LogVerificationFailed = 2,
+    HeadMismatch = 3,
+    UpstreamUnavailable = 4,
+    HighWaterConflict = 5
+}
+
 public interface IFreshnessWitness
 {
     Task<WitnessHeadCommitment?> FetchFreshCommitmentAsync(
@@ -91,11 +109,35 @@ public interface IFreshnessWitness
         ReadOnlyMemory<byte> expectedControlHeadDigest,
         ReadOnlyMemory<byte> nonce,
         CancellationToken ct = default);
+
+    // Asks for several accounts in one request. Returns null when the witness does not answer
+    // the batch route or the reply cannot be read; the caller then asks per account.
+    Task<IReadOnlyList<WitnessHeadOutcome>?> FetchFreshCommitmentsAsync(
+        IReadOnlyList<WitnessHeadRequest> requests,
+        CancellationToken ct = default);
 }
+
+// Witness heads fetched for a group of peers in one request and evaluated as soon as the reply
+// arrives. Each account is handed out once, so a later peer cannot reuse an older proof.
+internal sealed class FreshnessBatch(Dictionary<string, FreshnessProof> entries)
+{
+    private readonly Dictionary<string, FreshnessProof> remaining = entries;
+
+    internal int Count => remaining.Count;
+
+    internal FreshnessProof? Take(byte[] accountId) =>
+        remaining.Remove(Convert.ToHexString(accountId), out FreshnessProof? proof) ? proof : null;
+}
+
+// The chain a batch entry was verified against, and the decision reached from it.
+internal sealed record FreshnessProof(ControlChainState Chain, FreshnessDecision Decision);
 
 public static class FreshnessEvaluator
 {
     public const int ChallengeWindowSeconds = 30;
+    // One witness request carries at most this many accounts. Each account costs the witness a
+    // log fetch, a high-water write and a signature, so the cap keeps one call inside its limits.
+    public const int MaxAccountsPerBatch = 8;
     private static readonly byte[] EmptyArchive =
         System.Security.Cryptography.SHA384.HashData("YINWYR-ARCHIVE-EMPTY-V1"u8);
 

@@ -62,6 +62,8 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     internal byte[]? RateLimitedPeer { get; set; }
     // Requests to the witness fail once a control record was submitted.
     internal bool WitnessRefusesAfterControl { get; set; }
+    // The witness has no batch route, as an older deployment does not.
+    internal bool BatchUnavailable { get; set; }
     internal byte[][] RefusesPutTo { get; set; } = [];
     internal HashSet<string> OpenCalls { get; } = [];
     internal int RenewalLifetimeSeconds { get; set; } = 900;
@@ -174,9 +176,14 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
         {
             Paths.Add(path);
             if (Offline || (path == FailPath && !FailAfterStore)) throw new HttpRequestException("Connection lost.");
-            if (path == "/v1/witness/head" && WitnessRefusesAfterControl && Paths.Contains("/v1/control"))
+            if ((path == "/v1/witness/head" || path == "/v1/witness/heads") && WitnessRefusesAfterControl && Paths.Contains("/v1/control"))
                 throw new HttpRequestException("Connection lost.");
-            var response = path == "/v1/witness/head" ? Witness(body) : Route(path, body, token);
+            var response = path switch
+            {
+                "/v1/witness/head" => Witness(body),
+                "/v1/witness/heads" => WitnessBatch(body),
+                _ => Route(path, body, token)
+            };
             if (path == FailPath) throw new HttpRequestException("Connection lost.");
             return response;
         }
@@ -434,6 +441,49 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
         return Ok(Map((1, head.AccountId), (2, (long)head.RecoveryGeneration), (3, (long)head.Sequence), (4, head.ControlHeadDigest),
             (5, (long)head.SyncDeletionFloor), (7, head.Nonce), (8, head.WitnessTimestampUnixSeconds), (9, signature)));
     }
+
+    private HttpResponseMessage WitnessBatch(byte[] body)
+    {
+        if (BatchUnavailable) return Error(HttpStatusCode.NotFound, "not_found");
+        var fields = (Dictionary<long, object>)Decode(body);
+        var listed = (List<object>)fields[1];
+        if (RateLimitedPeer is not null && listed.Any(item => ((byte[])((Dictionary<long, object>)item)[1]).AsSpan().SequenceEqual(RateLimitedPeer)))
+        {
+            var busy = Error(HttpStatusCode.TooManyRequests, "busy");
+            busy.Headers.RetryAfter = new(TimeSpan.FromSeconds(12));
+            return busy;
+        }
+
+        var entries = new List<object>();
+        foreach (var item in listed)
+        {
+            var entry = (Dictionary<long, object>)item;
+            byte[] account = (byte[])entry[1];
+            bool known = logs.TryGetValue(Hex(account), out var log);
+            if (!known)
+            {
+                entries.Add(Map((1, 1L), (2, account)));
+                continue;
+            }
+            if (WitnessRefuses.Any(id => id.AsSpan().SequenceEqual(account)))
+            {
+                entries.Add(Map((1, 4L), (2, account)));
+                continue;
+            }
+
+            var chain = ControlChainState.ReplayLog(log!);
+            var head = new WitnessHeadCommitment(chain.AccountId, chain.RecoveryGeneration, chain.Sequence, chain.HeadDigest,
+                chain.DeletionFloor, null, (byte[])entry[3], DateTimeOffset.UtcNow.ToUnixTimeSeconds(), []);
+            byte[] signature = SignaturePrimitives.Sign(SignatureAlgorithmKind.MlDsa44, witnessSeed, FreshnessEvaluator.EncodeWitnessCommitmentBody(head));
+            var commitment = Map((1, head.AccountId), (2, (long)head.RecoveryGeneration), (3, (long)head.Sequence), (4, head.ControlHeadDigest),
+                (5, (long)head.SyncDeletionFloor), (7, head.Nonce), (8, head.WitnessTimestampUnixSeconds), (9, signature));
+            using var writer = new CborCanonicalWriter();
+            Encode(writer, commitment);
+            entries.Add(Map((1, 0L), (2, account), (3, writer.ToArray())));
+        }
+        return Ok(Map((1, entries)));
+    }
+
 
     private static string Hex(object bytes) => Convert.ToHexString((byte[])bytes);
 

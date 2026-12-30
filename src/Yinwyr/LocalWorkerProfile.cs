@@ -183,7 +183,10 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            if (request.RequestUri?.AbsoluteUri != "https://witness.test/v1/witness/head")
+            string? path = request.RequestUri?.AbsoluteUri;
+            if (path == "https://witness.test/v1/witness/heads")
+                return await SignBatchAsync(await request.Content!.ReadAsByteArrayAsync(ct), ct).ConfigureAwait(false);
+            if (path != "https://witness.test/v1/witness/head")
                 throw new InvalidOperationException("Unexpected witness request.");
             byte[] body = await request.Content!.ReadAsByteArrayAsync(ct);
             var r = new CborCanonicalReader(body);
@@ -195,9 +198,22 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
             byte[] nonce = r.ReadBytes(16).ToArray();
             r.EnsureConsumed();
 
-            var chain = ControlChainState.ReplayLog(await directory.LookupControlLogAsync(account, null, ct));
+            byte[]? commitment = await SignHeadAsync(account, expectedHead, nonce, ct).ConfigureAwait(false);
+            if (commitment is null) return new HttpResponseMessage(HttpStatusCode.Conflict);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(commitment)
+                {
+                    Headers = { ContentType = new MediaTypeHeaderValue("application/cbor") }
+                }
+            };
+        }
+
+        private async Task<byte[]?> SignHeadAsync(byte[] account, byte[] expectedHead, byte[] nonce, CancellationToken ct)
+        {
+            var chain = ControlChainState.ReplayLog(await directory.LookupControlLogAsync(account, null, ct).ConfigureAwait(false));
             if (!chain.HeadDigest.SequenceEqual(expectedHead))
-                return new HttpResponseMessage(HttpStatusCode.Conflict);
+                return null;
 
             var commitment = new WitnessHeadCommitment(account, chain.RecoveryGeneration, chain.Sequence, chain.HeadDigest,
                 chain.DeletionFloor, null, nonce, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), []);
@@ -214,6 +230,54 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
                 (CborCanonicalWriter.EncodeInt(8), CborCanonicalWriter.EncodeInt(commitment.WitnessTimestampUnixSeconds)),
                 (CborCanonicalWriter.EncodeInt(9), CborCanonicalWriter.EncodeBytes(sig))
             ]);
+            return w.ToArray();
+        }
+
+        private async Task<HttpResponseMessage> SignBatchAsync(byte[] body, CancellationToken ct)
+        {
+            // The reader is a ref struct, so every entry is read out before the first await.
+            var asked = new List<(byte[] Account, byte[] ExpectedHead, byte[] Nonce)>();
+            {
+                var r = new CborCanonicalReader(body);
+                if (r.ReadMapHeader(1) != 1 || r.ReadInt32() != 1) throw new InvalidDataException();
+                int count = r.ReadArrayHeader(FreshnessEvaluator.MaxAccountsPerBatch);
+                for (int i = 0; i < count; i++)
+                {
+                    if (r.ReadMapHeader(3) != 3 || r.ReadInt32() != 1) throw new InvalidDataException();
+                    byte[] account = r.ReadBytes(32).ToArray();
+                    if (r.ReadInt32() != 2) throw new InvalidDataException();
+                    byte[] expectedHead = r.ReadBytes(48).ToArray();
+                    if (r.ReadInt32() != 3) throw new InvalidDataException();
+                    byte[] nonce = r.ReadBytes(16).ToArray();
+                    asked.Add((account, expectedHead, nonce));
+                }
+                r.EnsureConsumed();
+            }
+
+            using var w = new CborCanonicalWriter();
+            w.WriteMapHeader(1);
+            w.WriteInt(1);
+            w.WriteArrayHeader(asked.Count);
+            foreach (var (account, expectedHead, nonce) in asked)
+            {
+                byte[]? commitment = await SignHeadAsync(account, expectedHead, nonce, ct).ConfigureAwait(false);
+                if (commitment is null)
+                {
+                    w.WriteMapHeader(2);
+                    w.WriteInt(1);
+                    w.WriteInt((int)WitnessBatchStatus.HeadMismatch);
+                    w.WriteInt(2);
+                    w.WriteBytes(account);
+                    continue;
+                }
+                w.WriteMapHeader(3);
+                w.WriteInt(1);
+                w.WriteInt((int)WitnessBatchStatus.Verified);
+                w.WriteInt(2);
+                w.WriteBytes(account);
+                w.WriteInt(3);
+                w.WriteBytes(commitment);
+            }
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent(w.ToArray())

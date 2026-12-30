@@ -13,6 +13,8 @@ namespace Yinwyr.Core.Identity;
 public sealed class HttpFreshnessWitness : IFreshnessWitness, IDisposable
 {
     private const int MaxResponseBytes = 16_384;
+    // One batch reply carries a signature per account, so it is larger than a single commitment.
+    private const int MaxBatchResponseBytes = 32_768;
 
     private readonly HttpClient http;
     private readonly byte[] witnessPublicKey;
@@ -94,6 +96,101 @@ public sealed class HttpFreshnessWitness : IFreshnessWitness, IDisposable
 
         byte[] body = await ReadBoundedAsync(resp.Content, MaxResponseBytes, ct).ConfigureAwait(false);
         return DecodeCommitment(body);
+    }
+    // One request carries up to MaxAccountsPerBatch accounts. Each entry in the reply is a
+    // complete single-account commitment with its own nonce, timestamp and signature, so this
+    // path reuses the same decoder and the same signature check as the single route.
+    public async Task<IReadOnlyList<WitnessHeadOutcome>?> FetchFreshCommitmentsAsync(
+        IReadOnlyList<WitnessHeadRequest> requests,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (requests.Count is < 1 or > FreshnessEvaluator.MaxAccountsPerBatch)
+            throw new ArgumentOutOfRangeException(nameof(requests));
+        foreach (var request in requests)
+        {
+            if (request.AccountId.Length != 32 || request.ExpectedControlHeadDigest.Length != 48 || request.Nonce.Length != 16)
+                throw new ArgumentException("Invalid accountId, expected head or nonce.", nameof(requests));
+        }
+
+        byte[] body;
+        using (var w = new CborCanonicalWriter())
+        {
+            w.WriteMapHeader(1);
+            w.WriteInt(1);
+            w.WriteArrayHeader(requests.Count);
+            foreach (var request in requests)
+            {
+                w.WriteMapHeader(3);
+                w.WriteInt(1);
+                w.WriteBytes(request.AccountId);
+                w.WriteInt(2);
+                w.WriteBytes(request.ExpectedControlHeadDigest);
+                w.WriteInt(3);
+                w.WriteBytes(request.Nonce);
+            }
+            body = w.ToArray();
+        }
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/v1/witness/heads")
+        {
+            Content = new ByteArrayContent(body)
+        };
+        req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/cbor");
+
+        using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (resp.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+            throw new ServiceBusyException("Witness busy.", resp.StatusCode,
+                YinwyrWireClient.ReadRetryAfterSeconds(resp.Headers) ?? 10);
+        // A witness without the batch route, or one that refuses the call, says nothing about any
+        // account. The caller asks per account instead of guessing at the heads.
+        if (!resp.IsSuccessStatusCode) return null;
+
+        byte[] reply = await ReadBoundedAsync(resp.Content, MaxBatchResponseBytes, ct).ConfigureAwait(false);
+        return DecodeBatchReply(reply, requests);
+    }
+
+    // Returns null when the reply is malformed, short, or does not answer the accounts in the
+    // order they were asked for. A partial batch is never trusted as a whole.
+    internal static IReadOnlyList<WitnessHeadOutcome>? DecodeBatchReply(byte[] bytes, IReadOnlyList<WitnessHeadRequest> requests)
+    {
+        try
+        {
+            var r = new CborCanonicalReader(bytes);
+            if (r.ReadMapHeader(1) != 1 || r.ReadInt32() != 1) return null;
+            int count = r.ReadArrayHeader(FreshnessEvaluator.MaxAccountsPerBatch);
+            if (count != requests.Count) return null;
+
+            var outcomes = new List<WitnessHeadOutcome>(count);
+            for (int i = 0; i < count; i++)
+            {
+                int fields = r.ReadMapHeader(3);
+                if (fields is < 2 or > 3) return null;
+                if (r.ReadInt32() != 1) return null;
+                int status = r.ReadInt32();
+                if (r.ReadInt32() != 2) return null;
+                byte[] accountId = r.ReadBytes(32).ToArray();
+                if (!accountId.AsSpan().SequenceEqual(requests[i].AccountId)) return null;
+
+                WitnessHeadCommitment? commitment = null;
+                if (fields == 3)
+                {
+                    if (r.ReadInt32() != 3) return null;
+                    commitment = DecodeCommitment(r.ReadBytes(MaxResponseBytes));
+                    if (!commitment.AccountId.AsSpan().SequenceEqual(accountId)) return null;
+                }
+                if (status is < 0 or > 5) return null;
+                if ((status == (int)WitnessBatchStatus.Verified) != (commitment is not null)) return null;
+
+                outcomes.Add(new WitnessHeadOutcome(accountId, (WitnessBatchStatus)status, commitment));
+            }
+            r.EnsureConsumed();
+            return outcomes;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or OverflowException)
+        {
+            return null;
+        }
     }
 
     public async Task<FreshnessDecision> FetchAndVerifyWithVaultAsync(
