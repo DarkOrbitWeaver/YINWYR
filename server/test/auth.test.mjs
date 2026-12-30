@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { handleAuthStart, handlePasswordSignIn, handlePasswordReset, handleDeviceSession, requireSession } from "../src/auth.js";
+import { handleAuthStart, handlePasswordSignIn, handlePasswordReset, handleDeviceSession, renewalAccount, requireSession } from "../src/auth.js";
 import { handlePackagesUpload, handlePackageClaim } from "../src/accounts.js";
 import { encodeCbor, decodeCborIntMap } from "../src/cbor.js";
 import { sha256, sha384, toHex } from "../src/crypto.js";
@@ -146,11 +146,26 @@ it("password login consumes challenges once, enforces device PoP, limits failure
     }), env, now, true, reqBody)).rejects.toMatchObject({ status: 401 });
 
     // Device session renewal uses a fresh challenge and the registered device key.
+    async function renewalRequest(path, bytes) {
+      const proof = await buildPopHeader(service, "POST", path, now, toHex(random(16)), bytes, token);
+      return new Request("https://yinwyr.test" + path, {
+        method: "POST", headers: { Authorization: "Bearer " + token, "X-Yinwyr-Proof": proof }
+      });
+    }
+    const startBytes = encodeCbor(new Map([[1, "device"], [2, account]]));
+    const signedStart = await renewalRequest("/v1/auth/start", startBytes);
+    expect(await renewalAccount(signedStart, env, startBytes, now)).toBe(toHex(account));
+    expect(await renewalAccount(signedStart, env, startBytes, now)).toBeNull();
+    const login = encodeCbor(new Map([[1, "login"], [2, account]]));
+    expect(await renewalAccount(await renewalRequest("/v1/auth/start", login), env, login, now)).toBeNull();
+    const other = encodeCbor(new Map([[1, "device"], [2, random(32)]]));
+    expect(await renewalAccount(await renewalRequest("/v1/auth/start", other), env, other, now)).toBeNull();
     const renewStart = decodeCborIntMap(await handleAuthStart(request, env,
       encodeCbor(new Map([[1, "device"], [2, account]])), now));
     const renewTranscript = encodeCbor(["yinwyr-device-session-v1", renewStart.get(2), account, device, renewStart.get(1)]);
     const renewBody = encodeCbor(new Map([[1, renewStart.get(1)], [2, account], [3, device],
       [4, await sign(service, renewTranscript)]]));
+    expect(await renewalAccount(await renewalRequest("/v1/auth/device", renewBody), env, renewBody, now)).toBe(toHex(account));
     expect(decodeCborIntMap(await handleDeviceSession(env, renewBody, now)).get(2)).toBe("linked");
     await expect(handleDeviceSession(env, renewBody, now)).rejects.toMatchObject({ status: 401 });
 

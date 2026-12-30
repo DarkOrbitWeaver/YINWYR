@@ -127,7 +127,7 @@ public sealed partial class YinwyrWireClient
         w.WriteInt(1); w.WriteText(ceremony);
         w.WriteInt(2); w.WriteBytes(accountId);
         if (binding is not null) { w.WriteInt(3); w.WriteBytes(binding); }
-        byte[] body = await SendAccountRequestAsync("/v1/auth/start", w.ToArray(), ct).ConfigureAwait(false);
+        byte[] body = await SendAccountRequestAsync("/v1/auth/start", w.ToArray(), ct, renewal: ceremony == "device").ConfigureAwait(false);
         var r = new CborCanonicalReader(body);
         if (r.ReadMapHeader(3) != 3 || r.ReadInt32() != 1) throw InvalidAccountResponse();
         string id = r.ReadText(36);
@@ -246,7 +246,7 @@ public sealed partial class YinwyrWireClient
         w.WriteInt(2); w.WriteBytes(accountId);
         w.WriteInt(3); w.WriteBytes(deviceId);
         w.WriteInt(4); w.WriteBytes(signature);
-        byte[] body = await SendAccountRequestAsync("/v1/auth/device", w.ToArray(), ct).ConfigureAwait(false);
+        byte[] body = await SendAccountRequestAsync("/v1/auth/device", w.ToArray(), ct, renewal: true).ConfigureAwait(false);
         return ParseSession(body);
     }
 
@@ -321,10 +321,10 @@ public sealed partial class YinwyrWireClient
         }
     }
 
-    private async Task<byte[]> SendAccountRequestAsync(string path, byte[] body, CancellationToken ct)
+    private async Task<byte[]> SendAccountRequestAsync(string path, byte[] body, CancellationToken ct, bool renewal = false)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        using var req = BuildCborPost(path, body, includeSession: false);
+        using var req = BuildCborPost(path, body, includeSession: renewal && deviceProofKey is not null);
         using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ThrowIfServiceBusy(response);
         if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)

@@ -402,6 +402,20 @@ export async function requireSession(
   };
 }
 
+// This selects a quota only. The full device challenge is still mandatory.
+export async function renewalAccount(request: Request, env: Env, body: Uint8Array, nowSec: number): Promise<string | null> {
+  const session = await trySession(request, env, nowSec, body);
+  if (!session) return null;
+  const fields = decodeCborIntMap(body);
+  const account = fields.get(2);
+  if (!(account instanceof Uint8Array) || account.length !== 32 || toHex(account) !== session.accountId) return null;
+  const path = new URL(request.url).pathname;
+  if (path === "/v1/auth/start") return fields.get(1) === "device" && fields.size === 2 ? session.accountId : null;
+  const device = fields.get(3);
+  return path === "/v1/auth/device" && device instanceof Uint8Array && device.length === 16 &&
+    toHex(device) === session.deviceId ? session.accountId : null;
+}
+
 // Optional session for routes that work anonymously but charge a signed-in
 // caller to their account row (directory lookups, invite resolution). Any
 // failure means anonymous: the caller falls back to the small anonymous row.

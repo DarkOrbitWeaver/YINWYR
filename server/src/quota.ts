@@ -119,10 +119,14 @@ export async function enforceRouteRateLimit(
   nowSec: number,
   limit = 30
 ): Promise<void> {
+  await enforceRouteBurst(env, request, family, nowSec, limit);
+  await admitAddressDaily(env, request, family, nowSec);
+}
+
+export async function enforceRouteBurst(env: Env, request: Request, family: string, nowSec: number, limit = 30): Promise<void> {
   const address = clientBucket(request);
   await admitWindow(env, "route_rate_limits", `yinwyr-route-limit-v1:${family}:${address}`, nowSec, limit,
     "Too many requests; try again shortly.");
-  await admitAddressDaily(env, request, family, nowSec);
 }
 
 // Mailbox writes come from many addresses, so the destination device gets its own
@@ -219,8 +223,7 @@ export async function checkAndIncrementDailyBudget(
   // directory lookups and recovery cannot exhaust the budget for the others.
   // The unauthenticated row is sized at 20% so the per-address auth allowance
   // (30/day at pilot size) needs about seven addresses to empty it, not four.
-  // Device renewal has its own 10% row, charged per account after the device
-  // signature verifies, so junk renewals cannot starve sign-in either. The
+  // Device renewal has its own 25% row, charged after device proof. The
   // directory row carries every lookup our client makes, because it asks without
   // a session. One address may spend 4%, so 30% also takes about seven to empty.
   const row = priority === "unauthenticated" ? `${dayUtc}:unauthenticated` :
@@ -245,11 +248,15 @@ export async function checkAndIncrementDailyBudget(
 // Authorized work also gets a per-account daily cap so one signed-in account in a
 // retry loop cannot spend the shared ordinary row for everyone. The row is keyed by
 // a hash of the account ID so the quota table holds no raw account identifier.
-export async function checkAccountDailyBudget(env: Env, accountId: string, nowSec: number, critical = false): Promise<void> {
+export async function checkAccountDailyBudget(env: Env, accountId: string, nowSec: number,
+  kind: "ordinary" | "critical" | "receive" | "renewal" = "ordinary"): Promise<void> {
   const configured = configuredBudget(env);
   const dayUtc = utcDay(nowSec);
-  const ceiling = critical ? Math.max(16, Math.floor(configured / 1000)) : Math.max(40, Math.floor(configured / 50));
-  const row = critical ? "account-critical" : "account";
+  // Reads fan out per conversation. They still spend the shared ordinary allowance.
+  const ceiling = kind === "critical" ? Math.max(16, Math.floor(configured / 1000))
+    : kind === "receive" ? Math.max(40, Math.floor(configured / 10))
+    : Math.max(40, Math.floor(configured / 50));
+  const row = kind === "critical" ? "account-critical" : kind === "ordinary" ? "account" : `account-${kind}`;
   const accountHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-account-quota-v1:${accountId}`)));
   if (await reserveDailyRow(env, `${dayUtc}:${row}:${accountHash}`, ceiling)) return;
   throw new ApiError(503, "service_busy", "This account reached its daily request limit; try again later.",

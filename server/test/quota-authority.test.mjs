@@ -106,9 +106,26 @@ it("one account's daily cap blocks only that account", async () => {
   }
   await checkAccountDailyBudget(limited, account(11), now);
   await checkAndIncrementDailyBudget(limited, "ordinary", now);
-  await checkAccountDailyBudget(limited, account(1), now, true);
+  await checkAccountDailyBudget(limited, account(1), now, "critical");
   await checkAndIncrementDailyBudget(limited, "critical_revocation", now);
 });
+
+it("three active devices can renew and receive without spending send or removal capacity", async () => {
+  const { env, db } = open();
+  const pilot = { ...env, YINWYR_MAX_DAILY_REQUESTS: "45000" };
+  const now = 1700000000, account = "ab".repeat(32);
+  try {
+    for (let i = 0; i < 3 * 100 * 2; i++)
+      await checkAccountDailyBudget(pilot, account, now, "renewal");
+    for (let i = 0; i < 4500; i++)
+      await checkAccountDailyBudget(pilot, account, now, "receive");
+    await expect(checkAccountDailyBudget(pilot, account, now, "receive")).rejects.toMatchObject({ status: 503 });
+    await checkAccountDailyBudget(pilot, account, now);
+    await checkAccountDailyBudget(pilot, account, now, "critical");
+  } finally {
+    db.close();
+  }
+}, 30000);
 
 it("a busy unauthenticated route is rate limited per address", async () => {
   const { db, env } = open();

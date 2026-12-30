@@ -16,7 +16,7 @@ import {
   handleLinkDropSubmitRequest,
 } from "./link-drop.js";
 import { completeEnrollment } from "./enrollment.js";
-import { handleDeviceSession, handlePasswordReset, handlePasswordSignIn, handleAuthStart, handleAuthLogout, handleRevokeSelf, requireSession, trySession } from "./auth.js";
+import { handleDeviceSession, handlePasswordReset, handlePasswordSignIn, handleAuthStart, handleAuthLogout, handleRevokeSelf, renewalAccount, requireSession, trySession } from "./auth.js";
 import { decodeCborIntMap } from "./cbor.js";
 import { sha256, toHex } from "./crypto.js";
 import { purgeStaleRowsIfDue } from "./retention.js";
@@ -25,7 +25,7 @@ import { handleGroupOrder } from "./group-order.js";
 import { handleAuthorizedHistory } from "./archive-authority.js";
 import { handleCallRoute, wakeAccounts } from "./calls.js";
 import { handleInviteCreate, handleInviteResolve, handleInviteRevoke } from "./invites.js";
-import { admitAddressDaily, admitGroupAdvance, admitIntroductionRecipient, checkAccountDailyBudget, checkAndIncrementDailyBudget, enforceInboxPutAddressLimit, enforceMailboxPutDailyLimit, enforceMailboxPutRateLimit, enforceRouteRateLimit, TrafficPriority } from "./quota.js";
+import { admitAddressDaily, admitGroupAdvance, admitIntroductionRecipient, checkAccountDailyBudget, checkAndIncrementDailyBudget, enforceInboxPutAddressLimit, enforceMailboxPutDailyLimit, enforceMailboxPutRateLimit, enforceRouteBurst, enforceRouteRateLimit, TrafficPriority } from "./quota.js";
 import { ApiError, Env, LIMITS, type SessionContext } from "./types.js";
 
 export { InboxMailbox } from "./inbox.js";
@@ -122,10 +122,10 @@ export default {
       const charge = (p: TrafficPriority = priority) => checkAndIncrementDailyBudget(env, p, nowSec);
       // Authorized work also spends a per-account daily row, so one signed-in account
       // cannot drain the shared ordinary budget for everyone.
-      const chargeSession = async (accountId: string) => {
+      const chargeSession = async (accountId: string, kind: "ordinary" | "receive" = "ordinary") => {
         // Charge the per-account row first so a capped account cannot keep spending
         // the shared row on requests that will be refused anyway.
-        await checkAccountDailyBudget(env, accountId, nowSec);
+        await checkAccountDailyBudget(env, accountId, nowSec, kind);
         await charge();
       };
 
@@ -135,7 +135,16 @@ export default {
         case "/v1/auth/start":
           // The per-address limit runs first, so an address over its limit stops
           // spending the row that every other sign-in shares.
-          responseBytes = await handleAuthStart(request, env, body, nowSec, async () => { await admitAddressDaily(env, request, "auth", nowSec); await charge("unauthenticated"); });
+          responseBytes = await handleAuthStart(request, env, body, nowSec, async () => {
+            const owner = await renewalAccount(request, env, body, nowSec);
+            if (owner) {
+              await checkAccountDailyBudget(env, owner, nowSec, "renewal");
+              await charge("device_renewal");
+            } else {
+              await admitAddressDaily(env, request, "auth", nowSec);
+              await charge("unauthenticated");
+            }
+          });
           break;
         case "/v1/auth/finish": {
           await enforceRouteRateLimit(env, request, "auth", nowSec);
@@ -152,10 +161,13 @@ export default {
           break;
         }
         case "/v1/auth/device": {
-          await enforceRouteRateLimit(env, request, "auth", nowSec);
+          await enforceRouteBurst(env, request, "auth", nowSec);
+          const owner = await renewalAccount(request, env, body, nowSec);
+          if (owner) await checkAccountDailyBudget(env, owner, nowSec, "renewal");
+          else await admitAddressDaily(env, request, "auth", nowSec);
           try {
             responseBytes = await handleDeviceSession(env, body, nowSec, async (accountId) => {
-              await checkAccountDailyBudget(env, accountId, nowSec);
+              if (!owner) await checkAccountDailyBudget(env, accountId, nowSec, "renewal");
               await charge("device_renewal");
             });
           } catch (error) {
@@ -349,8 +361,8 @@ export default {
           // sync reads each chat's slot, so this stays off the per-address
           // allowance for lookups.
           const session = await requireSession(request, env, nowSec, true, body);
-          await chargeSession(session.accountId);
           const advance = url.pathname === "/v1/groups/advance";
+          await chargeSession(session.accountId, advance ? "ordinary" : "receive");
           if (advance) await admitGroupAdvance(env, session.accountId, body.length, nowSec);
           responseBytes=await handleGroupOrder(env,body,nowSec,advance);
           break;
@@ -406,7 +418,7 @@ export default {
         }
         case "/v1/inbox/pull": {
           const session = await requireSession(request, env, nowSec, true, body);
-          await chargeSession(session.accountId);
+          await chargeSession(session.accountId, "receive");
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(session.deviceId));
           return withSecurityHeaders(await stub.fetch(new Request("https://yinwyr-inbox/pull", { method: "POST", body })));
         }
@@ -539,7 +551,7 @@ async function requireCriticalSession(request: Request, env: Env, nowSec: number
     await checkAndIncrementDailyBudget(env, "failed_critical", nowSec).catch(() => undefined);
     throw error;
   }
-  await checkAccountDailyBudget(env, session.accountId, nowSec, true);
+  await checkAccountDailyBudget(env, session.accountId, nowSec, "critical");
   await checkAndIncrementDailyBudget(env, "critical_revocation", nowSec);
   return session;
 }
