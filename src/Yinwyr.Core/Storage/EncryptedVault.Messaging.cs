@@ -1388,7 +1388,7 @@ public sealed partial class EncryptedVault
                 Convert.ToHexString(id), (string)reader["label"],
                 current,
                 Convert.ToInt32(reader["is_approving"]) != 0,
-                DateTimeOffset.FromUnixTimeSeconds(added).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                DateTimeOffset.FromUnixTimeSeconds(added).ToLocalTime().ToString("d MMMM yyyy", CultureInfo.CurrentCulture),
                 "Not checked", Convert.ToInt32(reader["pending_removal"]) != 0,
                 current && Convert.ToInt32(reader["awaiting_owner_admission"]) != 0));
         }

@@ -1021,6 +1021,31 @@ public sealed class FirstConversationTests
     }
 
     [Fact]
+    public async Task NewDeviceReceivesOnlyMessagesSentAfterLinking()
+    {
+        using var service = new ContactServiceFixture();
+        await using var pc = await service.CreateAccountAsync("mira");
+        var pcSaved = pc.Vault.EnsureSavedConversation()!;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        string earlyId = pc.Vault.AppendSavedText(pcSaved.ChatId, "before linking", null, now);
+
+        await using var phone = await service.LinkDeviceAsync(pc);
+        for (int i = 0; i < 3; i++)
+            foreach (var device in new[] { pc, phone }) await device.Lifecycle.SynchronizeSiblingGrantsAsync();
+
+        var phoneSaved = phone.Vault.EnsureSavedConversation()!;
+        Assert.Empty(phone.Vault.ReadConversationWindow(phoneSaved.ChatId, null)!.Messages);
+
+        string lateId = pc.Vault.AppendSavedText(pcSaved.ChatId, "after linking", null, now + 1);
+        Assert.NotEqual(earlyId, lateId);
+        Assert.True((await pc.Lifecycle.SyncDirectInboxesAsync()).Changed);
+        Assert.True(await phone.Lifecycle.SynchronizeSiblingGrantsAsync());
+        var received = Assert.Single(phone.Vault.ReadConversationWindow(phoneSaved.ChatId, null)!.Messages);
+        Assert.Equal(lateId, received.Id);
+        Assert.Equal("after linking", received.Body);
+    }
+
+    [Fact]
     public async Task OwnerSyncMergesConversationPreferencesAndReadsOnlyTheSelectedMessages()
     {
         using var service = new ContactServiceFixture();

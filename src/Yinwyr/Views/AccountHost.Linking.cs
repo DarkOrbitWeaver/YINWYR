@@ -208,7 +208,7 @@ public sealed partial class AccountHost
             ShowEntry(ScreenProtectionUnavailable, allowAutoOpen: false);
             return;
         }
-        Content = Page("Recover account", "Recovery signs out your other devices. It won’t restore previous messages.",
+        Content = Page("Recover account", "Recovery signs out your other devices. It won’t restore previous messages or privacy settings from them. This device starts with the most private settings, which you can change afterwards.",
             record, password, confirm, check, error, recover, back);
         FocusEntryPage(record.FocusInput);
         Touch();

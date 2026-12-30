@@ -140,8 +140,8 @@ internal sealed class ContactInspectorView : UserControl
     {
         currentFriend = null;
         currentChat = group;
-        headerTitle.Text = "Group info";
-        AutomationProperties.SetName(backButton, OperatingSystem.IsAndroid() ? "Back" : "Close group info");
+        headerTitle.Text = "Group details";
+        AutomationProperties.SetName(backButton, OperatingSystem.IsAndroid() ? "Back" : "Close group details");
         body.Children.Clear();
 
         var avatar = new Border
