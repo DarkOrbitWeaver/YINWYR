@@ -469,13 +469,11 @@ internal sealed partial class ChatPane
         mediaLibraryCaptionLimitNote.Margin = new Thickness(4, 2, 0, 0);
         mediaLibraryMetadataNote = new TextBlock
         {
-            FontSize = 11.5, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap,
+            FontSize = 12, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(12, 0, 12, 6), TextAlignment = TextAlignment.Center,
             IsVisible = false
         };
-        var captionColumn = new StackPanel
-        {
-            Children = { captionFrame, mediaLibraryCaptionLimitNote, mediaLibraryMetadataNote }
-        };
+        headerHost.Children.Add(mediaLibraryMetadataNote);
         mediaLibrarySendButton = new Button
         {
             Height = 48, VerticalAlignment = VerticalAlignment.Center,
@@ -491,14 +489,15 @@ internal sealed partial class ChatPane
         var footer = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8,
-            Children = { mediaLibraryPreviewButton, captionColumn, mediaLibrarySendButton }
+            Children = { mediaLibraryPreviewButton, captionFrame, mediaLibrarySendButton }
         };
-        Grid.SetColumn(captionColumn, 1);
+        Grid.SetColumn(captionFrame, 1);
         Grid.SetColumn(mediaLibrarySendButton, 2);
         var footerFrame = new Border
         {
             Background = PanelBrush, BorderBrush = DividerBrush, BorderThickness = new Thickness(0, 1, 0, 0),
-            Padding = new Thickness(12, 8), Child = footer
+            Padding = new Thickness(12, 8),
+            Child = new StackPanel { Children = { footer, mediaLibraryCaptionLimitNote } }
         };
         mediaLibraryLayer.Children.Add(headerHost);
         Grid.SetRow(body, 1);
@@ -987,26 +986,11 @@ internal sealed partial class ChatPane
     private void UpdateMediaLibraryMetadataNote()
     {
         if (mediaLibraryMetadataNote is not { } note) return;
-        var selected = mediaLibrarySelectionOrder
-            .Where(mediaLibraryKnownItems.ContainsKey)
-            .Select(id => mediaLibraryKnownItems[id])
-            .ToArray();
-        if (selected.Length == 0)
-        {
-            note.Text = "";
-            note.IsVisible = false;
-            AutomationProperties.SetName(note, null);
-            return;
-        }
-
-        bool cleanablePhotosOnly = selected.All(item =>
-            !item.IsVideo && AttachmentMetadataCleaner.Supports(item.Name));
-        note.Text = !cleanMediaMetadata
-            ? AttachmentMediaBudget.OriginalMetadataPolicy
-            : cleanablePhotosOnly
-                ? AttachmentMetadataCleaner.CleanedPhotoPolicy
-                : "Photos stripped · video metadata kept";
-        note.IsVisible = true;
+        // Direct sends skip the draft editor. Warn only when metadata can leave the device.
+        note.IsVisible = mediaLibrarySelectionOrder.Any(id =>
+            !cleanMediaMetadata || !mediaLibraryKnownItems.TryGetValue(id, out var item) ||
+            item.IsVideo || !AttachmentMetadataCleaner.Supports(item.Name));
+        note.Text = note.IsVisible ? "Original metadata may include location." : null;
         AutomationProperties.SetName(note, note.Text);
     }
 
