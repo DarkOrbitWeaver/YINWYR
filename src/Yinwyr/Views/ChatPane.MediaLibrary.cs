@@ -24,7 +24,7 @@ internal sealed record MediaLibraryStagedItem(string ItemId, Guid? DraftId, bool
 internal sealed partial class ChatPane
 {
     private const int MediaLibraryPageSize = 60;
-    private const int MediaLibraryColumns = 4;
+    private int mediaLibraryColumns = 4;
     private const int MediaLibraryThumbLimit = 48;
     private const int MediaLibraryThumbConcurrency = 3;
 
@@ -308,14 +308,27 @@ internal sealed partial class ChatPane
             CloseMediaLibrary(restoreFocus: false);
             if (chatId is not null && current?.Id == chatId) FilePickerRequested?.Invoke(current, false);
         };
-        var titleLayer = new Grid { IsHitTestVisible = false, Children = { title } };
-        Grid.SetColumnSpan(titleLayer, 3);
+        var density = new Button
+        {
+            MinWidth = 44, MinHeight = 48, Padding = new Thickness(4, 0),
+            VerticalContentAlignment = VerticalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Center
+        };
+        density.Classes.Add("link");
+        void UpdateDensityLabel()
+        {
+            density.Content = $"{mediaLibraryColumns}×";
+            AutomationProperties.SetName(density, $"Grid size, {mediaLibraryColumns} columns");
+        }
+        UpdateDensityLabel();
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
         var header = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 4,
-            Margin = new Thickness(8, 4, 8, 4), Children = { titleLayer, back, files }
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"), ColumnSpacing = 4,
+            Margin = new Thickness(8, 4, 8, 4), Children = { back, title, density, files }
         };
-        Grid.SetColumn(files, 2);
+        Grid.SetColumn(title, 1);
+        Grid.SetColumn(density, 2);
+        Grid.SetColumn(files, 3);
         var limitedText = new TextBlock
         {
             Text = "Only items you selected are shown", FontSize = 12.5, Foreground = SecondaryBrush,
@@ -372,6 +385,40 @@ internal sealed partial class ChatPane
             VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
             IsScrollChainingEnabled = false
         };
+        void ChangeColumns(int count, Point anchor)
+        {
+            if (count == mediaLibraryColumns || mediaLibraryActionBusy || !mediaLibraryReady) return;
+            var scroll = mediaLibraryScroll;
+            double pitch = mediaLibraryTileSize + 4;
+            double position = Math.Max(0, scroll.Offset.Y + anchor.Y - 6) / pitch;
+            int row = (int)position;
+            int index = row * mediaLibraryColumns + Math.Clamp((int)((anchor.X - 4) / pitch), 0, mediaLibraryColumns - 1);
+            index = Math.Clamp(index, 0, Math.Max(0, mediaLibraryItems.Count - 1));
+            mediaLibraryColumns = count;
+            UpdateDensityLabel();
+            mediaLibraryCells.Clear();
+            mediaLibraryRows.Clear();
+            UpdateMediaLibraryTileSize(mediaLibraryLayer.Bounds.Width);
+            // Recycled rows have a fixed number of cells.
+            mediaLibraryRowsView.ItemTemplate = new FuncDataTemplate<MediaLibraryItem[]>((_, _) => CreateMediaLibraryRow(), supportsRecycling: true);
+            SyncMediaLibraryRows(0);
+            scroll.UpdateLayout();
+            scroll.Offset = new Vector(0, Math.Max(0, (index / count + position - row) * (mediaLibraryTileSize + 4) + 6 - anchor.Y));
+        }
+        density.Click += (_, _) => ChangeColumns(mediaLibraryColumns == 2 ? 4 : mediaLibraryColumns - 1,
+            new Point(mediaLibraryScroll.Bounds.Width / 2, mediaLibraryScroll.Bounds.Height / 2));
+        bool resized = false;
+        mediaLibraryScroll.GestureRecognizers.Add(new PinchGestureRecognizer());
+        mediaLibraryScroll.AddHandler(InputElement.PinchEvent, (_, e) =>
+        {
+            if (!resized && (e.Scale > 1.2 || e.Scale < 0.82))
+            {
+                resized = true;
+                ChangeColumns(Math.Clamp(mediaLibraryColumns + (e.Scale > 1 ? -1 : 1), 2, 4), e.ScaleOrigin);
+            }
+            e.Handled = true;
+        });
+        mediaLibraryScroll.AddHandler(InputElement.PinchEndedEvent, (_, _) => resized = false);
         var handle = CreateLibraryScrollHandle(mediaLibraryScroll);
         mediaLibraryScroll.ScrollChanged += (_, _) =>
         {
@@ -616,14 +663,14 @@ internal sealed partial class ChatPane
 
     private void SyncMediaLibraryRows(int previousItemCount)
     {
-        int firstChangedRow = previousItemCount / MediaLibraryColumns;
-        int rowCount = (mediaLibraryItems.Count + MediaLibraryColumns - 1) / MediaLibraryColumns;
+        int firstChangedRow = previousItemCount / mediaLibraryColumns;
+        int rowCount = (mediaLibraryItems.Count + mediaLibraryColumns - 1) / mediaLibraryColumns;
         for (int rowIndex = firstChangedRow; rowIndex < rowCount; rowIndex++)
         {
-            var row = new MediaLibraryItem[MediaLibraryColumns];
-            for (int column = 0; column < MediaLibraryColumns; column++)
+            var row = new MediaLibraryItem[mediaLibraryColumns];
+            for (int column = 0; column < mediaLibraryColumns; column++)
             {
-                int itemIndex = rowIndex * MediaLibraryColumns + column;
+                int itemIndex = rowIndex * mediaLibraryColumns + column;
                 if (itemIndex < mediaLibraryItems.Count) row[column] = mediaLibraryItems[itemIndex];
             }
             if (rowIndex < mediaLibraryRows.Count) mediaLibraryRows[rowIndex] = row;
@@ -633,9 +680,9 @@ internal sealed partial class ChatPane
 
     private Control CreateMediaLibraryRow()
     {
-        var grid = new UniformGrid { Columns = MediaLibraryColumns, Rows = 1, Height = mediaLibraryTileSize + 4 };
-        var cells = new MediaCell[MediaLibraryColumns];
-        for (int i = 0; i < MediaLibraryColumns; i++)
+        var grid = new UniformGrid { Columns = mediaLibraryColumns, Rows = 1, Height = mediaLibraryTileSize + 4 };
+        var cells = new MediaCell[mediaLibraryColumns];
+        for (int i = 0; i < mediaLibraryColumns; i++)
         {
             var image = new Image { Stretch = Stretch.UniformToFill };
             var placeholder = new Border
@@ -750,7 +797,7 @@ internal sealed partial class ChatPane
     private void UpdateMediaLibraryTileSize(double width)
     {
         if (width <= 0 || mediaLibraryRowsView is null) return;
-        double size = Math.Max(72, Math.Floor((width - MediaLibraryColumns * 4 - 8) / MediaLibraryColumns));
+        double size = Math.Max(72, Math.Floor((width - mediaLibraryColumns * 4 - 8) / mediaLibraryColumns));
         if (Math.Abs(size - mediaLibraryTileSize) < 0.5) return;
         mediaLibraryTileSize = size;
         foreach (var row in mediaLibraryRowsView.GetVisualDescendants().OfType<UniformGrid>())

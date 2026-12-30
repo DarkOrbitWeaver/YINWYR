@@ -534,6 +534,14 @@ internal static partial class Program
         caption.Text = "  Launch clip  ";
         await SettleAsync(window);
         Capture(window, captures, "media-library-picker.png");
+        foreach (int columns in new[] { 4, 3, 2 })
+        {
+            Named($"Grid size, {columns} columns").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(caption.Text == "  Launch clip  " && Named("Send 2 selected media").IsEnabled,
+                "Resizing the gallery keeps the caption and selection.");
+            if (columns == 3) Capture(window, captures, "media-library-large.png");
+        }
         preview.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(requestedAction == MediaLibraryAction.Preview && selections?.Count == 2 &&
                 selections[0].Item.Name == "Clip.mp4" && selections[1].Item.Name == "Beach.png" &&
@@ -1234,6 +1242,14 @@ internal static partial class Program
                     return;
                 case "picker-captions":
                     await ExercisePickerCaptionStateAsync(window, captures);
+                    return;
+                case "gallery":
+                    foreach (var theme in new[] { UiTheme.Snow, UiTheme.Obsidian })
+                    {
+                        UiTheme.Apply(theme);
+                        await ExerciseMediaLibraryAsync(window, captures is null ? null : Path.Combine(captures, theme));
+                    }
+                    await ExerciseMediaLibraryAlbumsAsync(window, captures);
                     return;
                 case "picker-albums":
                     await ExerciseMediaLibraryAlbumsAsync(window, captures);

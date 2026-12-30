@@ -940,8 +940,14 @@ public sealed partial class AccountHost
     }
     private void RequestAttachmentDownload(string chatId, IReadOnlyList<string> eventIds)
     {
-        if (pinLocked || !CanUseWorkspace() || !AccountAvailability.CanSendAttachments || eventIds.Count == 0) return;
+        if (pinLocked || IsContentPrivate || stopped || stopping || locking is not null) return;
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || eventIds.Count == 0)
+        {
+            shell?.ShowOperationError(operation is null ? "Saving is unavailable." : "Busy. Try saving again in a moment.");
+            return;
+        }
         string[] ids = eventIds.ToArray();
+        shell?.ShowOperationError("Preparing download…");
         BeginWorkspace(ct => DownloadAttachmentsAsync(chatId, ids, ct));
     }
 
@@ -1102,10 +1108,16 @@ public sealed partial class AccountHost
         catch (OperationCanceledException)
         {
             // Dismissed, or a lock or background event cancelled the check. Nothing was written.
+            if (ExportStillAllowed() && !IsContentPrivate) Fail("Save canceled.");
             return;
         }
 
-        if (!verified || !ExportStillAllowed()) return;
+        if (!ExportStillAllowed()) return;
+        if (!verified)
+        {
+            if (!IsContentPrivate) Fail("Not verified. Nothing saved.");
+            return;
+        }
 
         if (!OperatingSystem.IsAndroid())
         {

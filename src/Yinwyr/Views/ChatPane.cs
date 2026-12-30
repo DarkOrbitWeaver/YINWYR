@@ -2042,7 +2042,9 @@ internal sealed partial class ChatPane : UserControl
                     AttachmentOpenFile.MimeType(attachment) is not null)
                     AddAction("Open in another app", Icons.File, () => ExternalAttachmentOpenRequested?.Invoke(current!.Id, msg),
                         () => CanViewAttachments && !workspaceBusy && IsCurrentMessage(msg));
-                AddAction("Save a copy", Icons.Download, () => AttachmentDownloadRequested?.Invoke(current!.Id, msg),
+                string saveLabel = OperatingSystem.IsAndroid() && attachment.Kind is AttachmentKind.Image or AttachmentKind.Video
+                    ? "Save to gallery" : "Save a copy";
+                AddAction(saveLabel, Icons.Download, () => AttachmentDownloadRequested?.Invoke(current!.Id, msg),
                     () => CanViewAttachments && !workspaceBusy && IsCurrentMessage(msg));
             }
             if (msg.CanSave && localWorkspace && !selfChat)
@@ -3033,7 +3035,7 @@ internal sealed partial class ChatPane : UserControl
             return "Checking your devices";
         if (entry.Messages.Any(m => m.IsOwn && m.Delivery is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain))
             return "Saved on this device";
-        return "Synced across your devices";
+        return "Device sync on";
     }
 
     internal void SetLocalWorkspace() => localWorkspace = true;
@@ -3099,7 +3101,7 @@ internal sealed partial class ChatPane : UserControl
         // Short status words. The glyph and the inline info card both use these labels.
         MessageDeliveryState.Delivered => "Delivered",
         MessageDeliveryState.Sent => "Sent",
-        MessageDeliveryState.Synced => isSavedChat ? "Recorded as synced" : "Sent from your other device",
+        MessageDeliveryState.Synced => isSavedChat ? "Saved · No sync pending" : "Sent from your other device",
         MessageDeliveryState.Saved => isSavedChat ? "Saved on this device" : "Saved",
         MessageDeliveryState.Queued => isSavedChat ? "Syncing" : "Waiting for network",
         MessageDeliveryState.WaitingProof => "Checking devices",
