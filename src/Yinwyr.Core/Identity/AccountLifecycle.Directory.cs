@@ -282,11 +282,15 @@ public sealed partial class AccountLifecycle
     // Removes every other active device, one verified removal at a time. This is
     // sequential, not atomic: confirmed removals stay removed if a later one
     // fails, and PartialDeviceRevocationException reports how far it got.
-    public Task<WitnessedDirectory> RevokeAllOtherDevicesAsync(IVaultKeyProtector adminProtector,
-        CancellationToken ct = default) =>
-        RunAsync(token => RevokeAllOtherDevicesCoreAsync(adminProtector, token), ct);
+    public Task<WitnessedDirectory> RevokeAllOtherDevicesAsync(IReadOnlyList<byte[]> confirmedDevices,
+        IVaultKeyProtector adminProtector, CancellationToken ct = default)
+    {
+        var confirmed = confirmedDevices.Select(id => id.ToArray()).ToArray();
+        return RunAsync(token => RevokeAllOtherDevicesCoreAsync(confirmed, adminProtector, token), ct);
+    }
 
-    private async Task<WitnessedDirectory> RevokeAllOtherDevicesCoreAsync(IVaultKeyProtector adminProtector, CancellationToken token)
+    private async Task<WitnessedDirectory> RevokeAllOtherDevicesCoreAsync(byte[][] confirmed,
+        IVaultKeyProtector adminProtector, CancellationToken token)
     {
         var checkpoint = vault.ReadDirectoryCheckpoint();
         if (checkpoint.Unavailable) throw new InvalidOperationException("Account authority unavailable.");
@@ -298,6 +302,8 @@ public sealed partial class AccountLifecycle
             throw new CryptographicException("Current device authority is unavailable.");
         var initialActive = initial.Chain.ActiveDevices.Select(d => d.DeviceId.ToArray()).ToArray();
         var targets = initialActive.Where(d => !d.AsSpan().SequenceEqual(own)).ToArray();
+        if (!SameDevices(targets, confirmed))
+            throw new PartialDeviceRevocationException(0, confirmed.Length, targets.Length, rosterChanged: true);
         if (targets.Length == 0) return initial;
 
         // One authorization for the whole action. The roster is checked again

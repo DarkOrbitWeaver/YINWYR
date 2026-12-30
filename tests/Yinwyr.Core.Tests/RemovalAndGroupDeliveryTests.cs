@@ -36,12 +36,30 @@ public sealed class RemovalAndGroupDeliveryTests
         await using var tablet = await service.LinkDeviceAsync(pc);
 
         var counting = new CountingProtector(new PlainKeyProtector());
-        var directory = await pc.Lifecycle.RevokeAllOtherDevicesAsync(counting);
+        var directory = await pc.Lifecycle.RevokeAllOtherDevicesAsync([tablet.DeviceId, phone.DeviceId], counting);
 
         Assert.Equal(1, counting.AdminUnwraps);
         Assert.Single(directory.Chain.ActiveDevices);
         Assert.Contains(directory.Chain.ActiveDevices,
             d => d.DeviceId.AsSpan().SequenceEqual(pc.DeviceId));
+    }
+
+    [Fact]
+    public async Task RevokeAllRequiresConfirmationAgainWhenAnotherDeviceJoins()
+    {
+        using var service = new ContactServiceFixture();
+        await using var pc = await service.CreateAccountAsync("mira");
+        await using var phone = await service.LinkDeviceAsync(pc);
+        byte[][] confirmed = [phone.DeviceId];
+        await using var tablet = await service.LinkDeviceAsync(pc);
+        var counting = new CountingProtector(new PlainKeyProtector());
+
+        var failure = await Assert.ThrowsAsync<PartialDeviceRevocationException>(
+            () => pc.Lifecycle.RevokeAllOtherDevicesAsync(confirmed, counting));
+        Assert.True(failure.RosterChanged);
+        Assert.Equal(0, failure.RemovedCount);
+        Assert.Equal(2, failure.RemainingCount);
+        Assert.Equal(0, counting.AdminUnwraps);
     }
 
     [Fact]
@@ -51,7 +69,7 @@ public sealed class RemovalAndGroupDeliveryTests
         await using var pc = await service.CreateAccountAsync("mira");
 
         var counting = new CountingProtector(new PlainKeyProtector());
-        var directory = await pc.Lifecycle.RevokeAllOtherDevicesAsync(counting);
+        var directory = await pc.Lifecycle.RevokeAllOtherDevicesAsync([], counting);
 
         Assert.Equal(0, counting.AdminUnwraps);
         Assert.Single(directory.Chain.ActiveDevices);
@@ -69,14 +87,14 @@ public sealed class RemovalAndGroupDeliveryTests
         // as pending, so the confirming directory still lists every device.
         service.FailPath = "/v1/control";
         var failed = await Assert.ThrowsAsync<PartialDeviceRevocationException>(
-            () => pc.Lifecycle.RevokeAllOtherDevicesAsync(new PlainKeyProtector()));
+            () => pc.Lifecycle.RevokeAllOtherDevicesAsync([phone.DeviceId, tablet.DeviceId], new PlainKeyProtector()));
         Assert.Equal(0, failed.RemovedCount);
         Assert.Equal(2, failed.TotalCount);
         Assert.Equal(2, failed.RemainingCount);
         Assert.False(failed.RosterChanged);
 
         service.FailPath = null;
-        var directory = await pc.Lifecycle.RevokeAllOtherDevicesAsync(new PlainKeyProtector());
+        var directory = await pc.Lifecycle.RevokeAllOtherDevicesAsync([phone.DeviceId, tablet.DeviceId], new PlainKeyProtector());
 
         Assert.Single(directory.Chain.ActiveDevices);
         Assert.Contains(directory.Chain.ActiveDevices,

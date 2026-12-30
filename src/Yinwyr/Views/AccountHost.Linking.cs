@@ -2269,7 +2269,7 @@ public sealed partial class AccountHost
             try
             {
                 await RevokeDevicesCoreAsync(targets, protector =>
-                    lifecycle.RevokeAllOtherDevicesAsync(protector, ct)).ConfigureAwait(false);
+                    lifecycle.RevokeAllOtherDevicesAsync(targets, protector, ct)).ConfigureAwait(false);
             }
             catch (PartialDeviceRevocationException partial)
             {
