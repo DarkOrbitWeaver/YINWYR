@@ -1704,6 +1704,7 @@ public sealed partial class AppShellView : UserControl
             ClearPageDrag();
             return;
         }
+        ClearChatSelection();
         ClearPageDrag(incoming);
 
         var previous = route;
@@ -1881,6 +1882,7 @@ public sealed partial class AppShellView : UserControl
         }
         if (sharedScrim.IsVisible) { CloseSharedItems(); return true; }
         if (inspectorOpen) { CloseProfile(); return true; }
+        if (selectedChats.Count > 0) { ClearChatSelection(); return true; }
         if (route == AppRoute.Messages && chatPane.CloseTransientSearch()) return true;
         if (route == AppRoute.Messages && chatPane.IsEditingMessage) { chatPane.CancelMessageEdit(); return true; }
         // Escape drops a reply first on desktop. Android Back keeps leaving the chat.
@@ -2330,6 +2332,7 @@ public sealed partial class AppShellView : UserControl
 
     private void RefreshList(bool searchOnly = false, bool selectionOnly = false)
     {
+        if (searchOnly && !changingChats) ClearChatSelection();
         listSearchQueued = false;
         listSearchVersion++;
         UpdateUnreadBadges();
@@ -2889,10 +2892,15 @@ public sealed partial class AppShellView : UserControl
         if (active) btn.Classes.Add("active");
         string rowName = c.IsGroup ? $"{c.DisplayName}, group chat" : c.DisplayName;
         AutomationProperties.SetName(btn, c.UnreadCount > 0 ? $"{rowName}, {c.UnreadCount} unread" : rowName);
-        btn.Click += (_, _) => OpenConversation(c.Id, focusComposer: false);
+        btn.Click += (_, _) =>
+        {
+            if (selectedChats.Count != 0) ToggleChatSelection(c.Id);
+            else OpenConversation(c.Id, focusComposer: false);
+        };
         if (OperatingSystem.IsAndroid())
         {
             btn.Classes.Add("touch-chat-row");
+            btn.Classes.Set("active", selectedChats.Contains(c.Id));
             if (!c.IsSelfConversation) BindChatRowActions(btn, c.Id);
             return btn;
         }
@@ -2923,7 +2931,7 @@ public sealed partial class AppShellView : UserControl
         archiveItem.Click += (_, _) => ToggleArchive(c.Id);
         var detailsItem = ActionItem(c.IsGroup ? "Group details" : "Contact details", Icons.User);
         detailsItem.Click += (_, _) => OpenConversationProfile(c.Id);
-        var deleteItem = ActionItem("Delete chat", Icons.Trash);
+        var deleteItem = ActionItem(c.IsGroup ? "Clear history" : "Delete chat", Icons.Trash);
         deleteItem.Classes.Add("danger");
         deleteItem.Click += (_, _) => ConfirmDeleteChat(c);
 
@@ -3229,22 +3237,34 @@ public sealed partial class AppShellView : UserControl
         if (friend is not null) inspectorPane.ShowContact(friend, conv, fromChat: true);
     }
 
-    private void ConfirmDeleteChat(ConversationEntry c)
+    private void ConfirmDeleteChat(ConversationEntry c) => ConfirmDeleteChats([c]);
+
+    private void ConfirmDeleteChats(ConversationEntry[] chats)
     {
+        if (chats.Length == 0 || chats.Any(c => c.IsSelfConversation)) return;
+        int groups = chats.Count(c => c.IsGroup);
+        int direct = chats.Length - groups;
+        string delete = direct == 1 ? "1 chat" : $"{direct} chats";
+        string clear = groups == 1 ? "1 group" : $"{groups} groups";
+        string title = groups == 0 ? $"Delete {delete}?" : $"Clear history in {clear}?";
+        if (direct > 0 && groups > 0) title = $"Delete {delete} and clear history in {clear}?";
+        string detail = "Only on this device.";
+        if (direct > 0) detail += " Direct chat drafts will be deleted.";
+        if (groups > 0) detail += groups == 1 ? " You'll stay in the group." : " You'll stay in the groups.";
         var body = new TextBlock
         {
-            Text = "Removes this chat and its drafts from this device. Messages already queued may still be delivered.",
+            Text = detail + " Queued messages may still be delivered.",
             FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
         };
         var cancel = new Button { Content = "Cancel" };
         cancel.Classes.Add("secondary");
         cancel.Click += (_, _) => CloseSheet();
 
-        var confirm = new Button { Content = "Delete" };
+        var confirm = new Button { Content = groups == 0 ? "Delete" : "Confirm" };
         confirm.Classes.Add("danger");
         confirm.Click += async (_, _) =>
         {
-            if (closed || workspaceBusy || !conversations.Any(x => x.Id == c.Id)) return;
+            if (closed || workspaceBusy || !confirm.IsEnabled || chats.Any(c => !conversations.Any(x => x.Id == c.Id && x.Kind == c.Kind))) return;
             if (localVault is { } vault)
             {
                 confirm.IsEnabled = false;
@@ -3253,10 +3273,11 @@ public sealed partial class AppShellView : UserControl
                 {
                     bool flushed = await FlushDraftsAsync();
                     if (closed || !sheetBody.Children.Contains(body) || !ReferenceEquals(vault, localVault)) return;
-                    if (!flushed ||
-                        !vault.DeleteLocalConversation(c.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                    var targets = chats.Select(c => (c.Id, c.Kind)).ToArray();
+                    if (!flushed || !await Task.Run(() => vault.DeleteLocalChats(targets, DateTimeOffset.UtcNow.ToUnixTimeSeconds())))
                         throw new InvalidOperationException();
-                    if (selectedConversationId == c.Id)
+                    if (closed || !ReferenceEquals(vault, localVault)) return;
+                    if (chats.Any(c => c.Id == selectedConversationId))
                     {
                         selectedConversationId = null;
                         chatPane.ClearPrivateText();
@@ -3264,9 +3285,13 @@ public sealed partial class AppShellView : UserControl
                         inspectorOpen = false;
                         compactDetailOpen = false;
                     }
-                    drafts.Remove(c.Id);
-                    scrolls.Remove(c.Id);
-                    historyCache.Remove(c.Id);
+                    foreach (var chat in chats)
+                    {
+                        if (!chat.IsGroup) drafts.Remove(chat.Id);
+                        scrolls.Remove(chat.Id);
+                        historyCache.Remove(chat.Id);
+                    }
+                    ClearChatSelection();
                     CloseSheet();
                     await RefreshLocalWorkspaceAsync();
                 }
@@ -3277,11 +3302,23 @@ public sealed partial class AppShellView : UserControl
                 finally { confirm.IsEnabled = true; cancel.IsEnabled = true; }
                 return;
             }
-            conversations.RemoveAll(x => x.Id == c.Id);
-            drafts.Remove(c.Id);
-            scrolls.Remove(c.Id);
-            historyCache.Remove(c.Id);
-            if (selectedConversationId == c.Id)
+            foreach (var chat in chats)
+            {
+                if (chat.IsGroup)
+                {
+                    int index = conversations.FindIndex(x => x.Id == chat.Id);
+                    conversations[index] = chat with { Messages = [], LastPreview = "", UnreadCount = 0 };
+                }
+                else
+                {
+                    conversations.RemoveAll(x => x.Id == chat.Id);
+                    drafts.Remove(chat.Id);
+                }
+                scrolls.Remove(chat.Id);
+                historyCache.Remove(chat.Id);
+            }
+            ClearChatSelection();
+            if (chats.Any(c => c.Id == selectedConversationId))
             {
                 selectedConversationId = null;
                 chatPane.ClearPrivateText();
@@ -3293,7 +3330,7 @@ public sealed partial class AppShellView : UserControl
             RefreshList();
             ProjectLayout();
         };
-        ShowSheet($"Delete chat with {c.DisplayName}?", body, cancel, confirm);
+        ShowSheet(title, body, cancel, confirm);
         cancel.Focus();
     }
 

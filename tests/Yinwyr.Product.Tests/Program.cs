@@ -1207,6 +1207,7 @@ internal static partial class Program
             switch (focus)
             {
                 case "gestures":
+                    await ExerciseChatSelectionAsync(window, captures);
                     await ExerciseTabSwipeAsync(window, captures);
                     await ExercisePagerCatchAsync(window);
                     await ExerciseMomentumCatchAsync(window);
@@ -1306,6 +1307,7 @@ internal static partial class Program
         }
         await ExerciseTabSwipeAsync(window, captures);
         await ExerciseQrProfileAndAuditAsync(window, captures);
+        await ExerciseChatSelectionAsync(window, captures);
         await ExerciseChatWallpaperAsync(window, captures);
         await ExerciseAndroidFullscreenAsync(window, captures);
         await ExercisePagerCatchAsync(window);
@@ -2161,6 +2163,47 @@ internal static partial class Program
 
     }
 
+
+    private static async Task ExerciseChatSelectionAsync(MainWindow window, string? captures)
+    {
+        var width = window.Width;
+        var height = window.Height;
+        window.Width = 390;
+        window.Height = 720;
+        var direct = MakeChat("direct", "Mira", [new MessageEntry("a", "Mira", "Hello", "12:30", false, false, MessageDeliveryState.Delivered)]);
+        var group = direct with { Id = "group", DisplayName = "Study group", Kind = ConversationKind.Group };
+        var shell = new AppShellView(WorkspaceSnapshot.Empty with { Conversations = [direct, group] });
+        window.SetView(shell);
+        await SettleAsync(window);
+        var toggle = typeof(AppShellView).GetMethod("ToggleChatSelection",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        foreach (var theme in new[] { UiTheme.Snow, UiTheme.Obsidian })
+        {
+            shell.SetPreferences(1, true, true, theme);
+            toggle.Invoke(shell, [direct.Id]);
+            toggle.Invoke(shell, [group.Id]);
+            await SettleAsync(window);
+            var close = shell.GetVisualDescendants().OfType<Button>().Single(b =>
+                b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Cancel selection");
+            var toolbar = (Grid)close.Parent!;
+            Require(toolbar.Children.OfType<Button>().All(b => b.Bounds.Right <= toolbar.Bounds.Width),
+                "The selection toolbar fits a compact chat list.");
+            Capture(window, captures, $"selection-{theme}.png");
+            toolbar.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == "More actions")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            shell.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible &&
+                AutomationProperties.GetName(b) == "Delete chats").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
+                t.Text == "Delete 1 chat and clear history in 1 group?"), "Mixed confirmation gives both counts.");
+            Require(shell.TryBack() && toolbar.IsAttachedToVisualTree(), "Cancel keeps the current selection.");
+            Require(shell.TryBack(), "Back cancels selection.");
+            Require(!toolbar.IsAttachedToVisualTree(), "The original header returns.");
+        }
+        window.Width = width;
+        window.Height = height;
+    }
 
     private static async Task ExerciseEnrollmentNamesAsync(MainWindow window, string? captures)
     {

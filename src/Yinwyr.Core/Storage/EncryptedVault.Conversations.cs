@@ -55,14 +55,37 @@ public sealed partial class EncryptedVault
         cmd.ExecuteNonQuery();
     }
 
-    public bool DeleteLocalConversation(string chatId, long now) => RunWriteTransaction((conn, tx) =>
+    public bool DeleteLocalConversation(string chatId, long now) =>
+        DeleteLocalChats([(chatId, ConversationKind.Direct)], now);
+
+    public bool DeleteLocalChats(IReadOnlyList<(string Id, ConversationKind Kind)> selected, long now)
+    {
+        var chats = selected.ToArray();
+        if (chats.Length == 0 || chats.Select(c => c.Id).Distinct().Count() != chats.Length) return false;
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using var check = conn.CreateCommand();
+            check.Transaction = tx;
+            check.CommandText = "SELECT conversation_kind FROM conversations WHERE chat_id=$id AND is_hidden_local=0;";
+            var id = check.Parameters.Add("$id", SqliteType.Text);
+            foreach (var chat in chats)
+            {
+                if (chat.Kind is not (ConversationKind.Direct or ConversationKind.Group)) return false;
+                id.Value = chat.Id;
+                if (check.ExecuteScalar() is not long kind || kind != (long)chat.Kind) return false;
+            }
+            foreach (var chat in chats)
+                ClearLocalChat(conn, tx, chat.Id, chat.Kind, now);
+            return true;
+        });
+    }
+
+    private static void ClearLocalChat(SqliteConnection conn, SqliteTransaction tx, string chatId, ConversationKind kind, long now)
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.Parameters.AddWithValue("$chat", chatId);
         cmd.Parameters.AddWithValue("$now", now);
-        cmd.CommandText = "SELECT 1 FROM conversations WHERE chat_id=$chat AND is_hidden_local=0 AND conversation_kind=0;";
-        if (cmd.ExecuteScalar() is null) return false;
         cmd.CommandText = """
             INSERT INTO deleted_suppression(event_id,chat_id,suppressed_at)
                 SELECT event_id,chat_id,$now FROM events WHERE chat_id=$chat AND event_type IN ('text','attachment')
@@ -70,6 +93,11 @@ public sealed partial class EncryptedVault
             UPDATE events SET is_deleted_local=1,is_unread=0,body_text='',reply_to_id=NULL
                 WHERE chat_id=$chat AND event_type IN ('text','attachment');
             DELETE FROM event_reactions WHERE event_id IN (SELECT event_id FROM events WHERE chat_id=$chat);
+            """;
+        cmd.ExecuteNonQuery();
+        // Keep group membership, drafts and delivery state. Cleared event IDs still suppress duplicates.
+        if (kind == ConversationKind.Group) return;
+        cmd.CommandText = """
             DELETE FROM outbox_attempts WHERE event_id IN
                 (SELECT event_id FROM events WHERE chat_id=$chat AND event_type IN ('text','attachment'))
                 AND status NOT IN ('Sealed','Queued','WaitingProof','Uncertain');
@@ -87,8 +115,7 @@ public sealed partial class EncryptedVault
         cmd.ExecuteNonQuery();
         // Sealed outbox ciphertext remains retryable. Queued plaintext and unsent attachment drafts are cancelled
         // so a deleted chat leaves nothing behind and cannot send later.
-        return true;
-    });
+    }
 
     public bool ReopenLocalConversationForPeer(byte[] peerId)
     {

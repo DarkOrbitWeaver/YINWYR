@@ -751,18 +751,19 @@ public sealed partial class AccountHost
                 }
             }
             ct.ThrowIfCancellationRequested();
-            await SetStepAsync("Opening your account...");
+            await SetStepAsync("Joining your devices...");
             using var admissionBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             admissionBudget.CancelAfter(TimeSpan.FromSeconds(45));
             try { await lifecycle.CompleteOwnerGroupAdmissionAsync(welcome, admissionBudget.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                throw new InvalidDataException("Opening your account timed out. Reopen Link device on this device to resume the saved approval.");
+                throw new InvalidDataException("Linking timed out. Reopen Link this device to resume.");
             }
             ct.ThrowIfCancellationRequested();
 
             try
             {
+                await SetStepAsync("Closing the link request...");
                 using var burnBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 burnBudget.CancelAfter(TimeSpan.FromSeconds(2));
                 await AccountLifecycle.PollLinkDropAsNewDeviceAsync(
@@ -773,6 +774,7 @@ public sealed partial class AccountHost
                 // Admission is already saved. The relay drops an unconsumed reply at expiry.
             }
 
+            await SetStepAsync("Opening chats...");
             await Dispatcher.UIThread.InvokeAsync(async () =>
             {
                 if (ct.IsCancellationRequested || stopped || stopping) return;

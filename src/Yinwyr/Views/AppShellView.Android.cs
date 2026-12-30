@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Presenters;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -139,33 +140,134 @@ public sealed partial class AppShellView
         (distance, speed) => speed > -400 && (distance >= 54 || speed >= 650),
         CloseSheet, () => MotionReduced);
 
+    private readonly HashSet<string> selectedChats = new(StringComparer.Ordinal);
+    private Grid? selectionBar;
+    private bool changingChats;
+
     private void BindChatRowActions(Button row, string chatId)
     {
+        bool held = false;
+        row.AddHandler(InputElement.PointerPressedEvent, (_, _) => held = false, RoutingStrategies.Tunnel);
+        row.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
+        {
+            if (!held) return;
+            held = false;
+            e.Pointer.Capture(null);
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
         row.SetValue(InputElement.IsHoldingEnabledProperty, true);
         row.Holding += (_, e) =>
         {
             if (e.Handled || e.PointerType != PointerType.Touch || e.HoldingState != HoldingState.Started ||
-                sheetScrim.IsVisible || workspaceBusy || conversations.Find(chat => chat.Id == chatId) is not { } chat)
-                return;
+                sheetScrim.IsVisible || workspaceBusy || changingChats) return;
             e.Handled = true;
-            bool StillPresent() => !closed && !workspaceBusy && conversations.Any(chat => chat.Id == chatId);
-            List<TouchAction> actions =
-            [
-                new(chat.IsPinned ? "Unpin chat" : "Pin chat", chat.IsPinned ? Icons.Unpin : Icons.Pin,
-                    () => TogglePin(chatId), StillPresent),
-                new(chat.IsMuted ? "Unmute notifications" : "Mute notifications", chat.IsMuted ? Icons.Bell : Icons.BellOff,
-                    () => ToggleMute(chatId), StillPresent),
-                new(chat.IsArchived ? "Unarchive chat" : "Archive chat", chat.IsArchived ? Icons.Unarchive : Icons.Archive,
-                    () => ToggleArchive(chatId), StillPresent),
-                new(chat.IsGroup ? "Group details" : "Contact details", Icons.User, () => OpenConversationProfile(chatId), StillPresent),
-                new("Delete chat", Icons.Trash, () => ConfirmDeleteChat(chat), StillPresent, Destructive: true)
-            ];
-            if (chat.UnreadCount > 0)
-                actions.Insert(2, new("Mark as read", Icons.CheckDouble, () => MarkChatRead(chatId), StillPresent));
+            held = true;
+            ToggleChatSelection(chatId);
+        };
+    }
+
+    private void ToggleChatSelection(string id)
+    {
+        if (changingChats || !conversations.Any(c => c.Id == id && !c.IsSelfConversation)) return;
+        if (!selectedChats.Add(id)) selectedChats.Remove(id);
+        UpdateChatSelection();
+    }
+
+    private void ClearChatSelection()
+    {
+        if (selectedChats.Count == 0 && selectionBar is null) return;
+        selectedChats.Clear();
+        UpdateChatSelection();
+    }
+
+    private void UpdateChatSelection()
+    {
+        if (selectionBar?.Parent is Grid previous)
+        {
+            previous.Children.Remove(selectionBar);
+            foreach (var child in previous.Children) child.IsVisible = true;
+        }
+        selectionBar = null;
+        var chats = conversations.Where(c => selectedChats.Contains(c.Id) && !c.IsSelfConversation).ToArray();
+        selectedChats.IntersectWith(chats.Select(c => c.Id));
+        foreach (var row in RealizedRowButtons(page.Rows))
+            if (row.Parent is ContentPresenter { Content: ListRow item })
+                row.Classes.Set("active", selectedChats.Contains(item.Id));
+
+        if (chats.Length == 0 || page.Heading.Parent is not Grid header) return;
+        foreach (var child in header.Children) child.IsVisible = false;
+        var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto,Auto") };
+        selectionBar = bar;
+        Grid.SetColumnSpan(bar, 2);
+        header.Children.Add(bar);
+        void Add(string label, string icon, Action action)
+        {
+            var button = new Button { Content = Icons.Stroke(icon, 19, PrimaryBrush), Width = 48, Height = 48, Padding = new Thickness(0) };
+            button.Classes.Add("icon-btn");
+            AutomationProperties.SetName(button, label);
+            ToolTip.SetTip(button, label);
+            Grid.SetColumn(button, bar.Children.Count);
+            button.Click += (_, _) => { if (!changingChats && selectionBar == bar) action(); };
+            bar.Children.Add(button);
+        }
+        Add("Cancel selection", Icons.Close, ClearChatSelection);
+        var count = new TextBlock { Text = chats.Length.ToString(), Margin = new Thickness(6, 0, 0, 0), FontSize = 18,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Foreground = PrimaryBrush };
+        AutomationProperties.SetName(count, $"{chats.Length} selected");
+        Grid.SetColumn(count, 1);
+        bar.Children.Add(count);
+
+        async void Apply(Func<ConversationEntry, ConversationEntry> update)
+        {
+            changingChats = true;
+            bar.IsEnabled = false;
+            count.Text = "…";
+            try
+            {
+                foreach (var chat in chats)
+                {
+                    if (closed || !selectedChats.Contains(chat.Id)) break;
+                    if (!await ChangeSettingsAsync(chat.Id, update))
+                    {
+                        if (!closed) ShowLocalError("Some chats couldn't be updated.");
+                        break;
+                    }
+                    selectedChats.Remove(chat.Id);
+                }
+            }
+            finally
+            {
+                changingChats = false;
+                if (!closed) UpdateChatSelection();
+            }
+        }
+        bool pin = !chats.All(c => c.IsPinned);
+        bool mute = !chats.All(c => c.IsMuted);
+        bool archive = !chats.All(c => c.IsArchived);
+        Add(pin ? "Pin" : "Unpin", pin ? Icons.Pin : Icons.Unpin,
+            () => Apply(c => c with { IsPinned = pin, IsArchived = false }));
+        Add(mute ? "Mute" : "Unmute", mute ? Icons.BellOff : Icons.Bell,
+            () => Apply(c => c with { IsMuted = mute }));
+        Add(archive ? "Archive" : "Unarchive", archive ? Icons.Archive : Icons.Unarchive,
+            () => Apply(c => c with { IsArchived = archive, IsPinned = false }));
+        Add("More actions", Icons.More, () =>
+        {
+            var actions = new List<TouchAction>();
+            if (chats.Length == 1)
+            {
+                var chat = chats[0];
+                if (chat.UnreadCount > 0)
+                    actions.Add(new("Mark as read", Icons.CheckDouble, () => { ClearChatSelection(); MarkChatRead(chat.Id); }));
+                actions.Add(new(chat.IsGroup ? "Group details" : "Contact details", Icons.User,
+                    () => { ClearChatSelection(); OpenConversationProfile(chat.Id); }));
+            }
+            string label = chats.All(c => c.IsGroup) ? "Clear history" : "Delete chats";
+            if (chats.Length == 1 && !chats[0].IsGroup) label = "Delete chat";
+            actions.Add(new(label, Icons.Trash, () => ConfirmDeleteChats(chats), Destructive: true));
             var body = new StackPanel { Spacing = 2 };
             TouchActionList.AddButtons(body, actions, CloseSheet);
             ShowTouchActions(body);
-        };
+        });
     }
 
     private void OpenConversationProfile(string chatId)
@@ -209,7 +311,7 @@ public sealed partial class AppShellView
         neighborRoute = null;
     }
 
-    private bool CanPage() => !closed && IsEnabled && this.IsAttachedToVisualTree() && Compact && !compactDetailOpen &&
+    private bool CanPage() => selectedChats.Count == 0 && !closed && IsEnabled && this.IsAttachedToVisualTree() && Compact && !compactDetailOpen &&
         !viewingArchived && !inspectorOpen && !sharedScrim.IsVisible && !profileScrim.IsVisible &&
         !sheetScrim.IsVisible && !mediaPlayerOverlay.IsVisible && !callSurface.IsVisible;
 

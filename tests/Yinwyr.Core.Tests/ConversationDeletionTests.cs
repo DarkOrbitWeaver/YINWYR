@@ -7,6 +7,57 @@ namespace Yinwyr.Core.Tests;
 public sealed class ConversationDeletionTests
 {
     [Fact]
+    public void MixedDeletionChecksEveryTargetAndKeepsTheGroup()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-bulk-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            var direct = ("direct", ConversationKind.Direct);
+            var group = ("group", ConversationKind.Group);
+            var saved = ("saved", ConversationKind.SavedMessages);
+            foreach (var (id, kind) in new[] { direct, group, saved })
+                vault.EnsureConversation(new StoredConversation(id, RandomNumberGenerator.GetBytes(32),
+                    RandomNumberGenerator.GetBytes(32), false, false, false, 1, kind));
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                        body_text,delivery_state,created_at)
+                    SELECT chat_id, chat_id, peer_account_id, zeroblob(16), 1, 'text', 'example', 0, 1 FROM conversations;
+                    """;
+                cmd.ExecuteNonQuery();
+            });
+            Assert.False(vault.DeleteLocalChats([direct, saved], 2));
+            Assert.False(vault.DeleteLocalChats([direct, ("group", ConversationKind.Direct)], 2));
+            Assert.False(vault.DeleteLocalChats([direct, direct], 2));
+            Assert.NotNull(vault.LoadConversation("direct"));
+            Assert.True(vault.DeleteLocalChats([direct, group], 3));
+            Assert.Null(vault.LoadConversation("direct"));
+            Assert.Equal(ConversationKind.Group, vault.LoadConversation("group")!.Kind);
+            Assert.NotNull(vault.LoadConversation("saved"));
+            vault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT chat_id FROM events WHERE is_deleted_local=0;";
+                using var reader = cmd.ExecuteReader();
+                Assert.True(reader.Read());
+                Assert.Equal("saved", reader.GetString(0));
+                Assert.False(reader.Read());
+                return true;
+            });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void SelectedDeletionIsAtomicAndScopedToOneConversation()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-selection-");
