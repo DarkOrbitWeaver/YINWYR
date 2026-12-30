@@ -534,14 +534,18 @@ internal static partial class Program
         caption.Text = "  Launch clip  ";
         await SettleAsync(window);
         Capture(window, captures, "media-library-picker.png");
-        foreach (int columns in new[] { 4, 3, 2 })
+        var gallery = clip.GetVisualAncestors().OfType<ScrollViewer>().First();
+        foreach (var (scale, columns) in new[] { (1.35, 3), (2.0, 2), (1.0, 4) })
         {
-            Named($"Grid size, {columns} columns").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            gallery.RaiseEvent(new PinchEventArgs(scale, new Point(80, 40)) { RoutedEvent = InputElement.PinchEvent });
             await SettleAsync(window);
             Require(caption.Text == "  Launch clip  " && Named("Send 2 selected media").IsEnabled,
                 "Resizing the gallery keeps the caption and selection.");
-            if (columns == 3) Capture(window, captures, "media-library-large.png");
+            Require(Named("Clip.mp4, selected 1").GetVisualAncestors().OfType<Avalonia.Controls.Primitives.UniformGrid>()
+                .First().Columns == columns, "A continuous pinch resizes the photo grid.");
+            if (columns == 2) Capture(window, captures, "media-library-large.png");
         }
+        gallery.RaiseEvent(new PinchEndedEventArgs { RoutedEvent = InputElement.PinchEndedEvent });
         preview.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(requestedAction == MediaLibraryAction.Preview && selections?.Count == 2 &&
                 selections[0].Item.Name == "Clip.mp4" && selections[1].Item.Name == "Beach.png" &&
