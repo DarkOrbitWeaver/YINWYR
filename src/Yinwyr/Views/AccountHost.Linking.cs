@@ -28,7 +28,8 @@ public sealed partial class AccountHost
     private const string ReturnPrefix = "YW-LINK-RETURN-2:";
     private const string OwnerWelcomePrefix = "YW-OWNER-WELCOME-2:";
     private const string DeviceReplyPrefix = "YW-LINK-REPLY-3:";
-    private const int LinkDropPollIntervalMs = 750;
+    // Keep the poll cadence under the service's 60 requests per 60s link-drop allowance.
+    private const int LinkDropPollIntervalMs = 1100;
     private const string WaitingForNewDevice = "Waiting for new device";
 
     private bool CanLinkByPolicy()
@@ -42,6 +43,10 @@ public sealed partial class AccountHost
     }
 
     private bool CanLink() => CanLinkByPolicy() && Store().IsProtectionQualified;
+
+    // A 429/503 is throttling, not an offline network. Honour Retry-After when present.
+    private static TimeSpan LinkDropBusyDelay(ServiceBusyException busy) =>
+        TimeSpan.FromSeconds(Math.Clamp(busy.RetryAfterSeconds ?? 2, 2, 60));
 
     private bool CanRecover() => AccountAvailability.CanRecoverAccount && CanEnroll();
 
@@ -73,7 +78,7 @@ public sealed partial class AccountHost
                 _ = Task.Run(async () =>
                 {
                     try { await lifecycle.CancelDeviceLinkDropAsync(offer, CancellationToken.None).ConfigureAwait(false); }
-                    catch { }
+                    catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"Link drop cancellation failed: {ex.GetType().Name}."); }
                     finally { offer.Zero(); }
                 });
             }
@@ -654,6 +659,11 @@ public sealed partial class AccountHost
                         if (completed) return;
                     }
                 }
+                catch (ServiceBusyException busy)
+                {
+                    await Task.Delay(LinkDropBusyDelay(busy), ct).ConfigureAwait(false);
+                    continue;
+                }
                 catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound ||
                                                      ex.StatusCode == System.Net.HttpStatusCode.Gone)
                 {
@@ -1031,6 +1041,11 @@ public sealed partial class AccountHost
                         }
                     }
                 }
+                catch (ServiceBusyException busy)
+                {
+                    await Task.Delay(LinkDropBusyDelay(busy), ct).ConfigureAwait(false);
+                    continue;
+                }
                 catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound ||
                                                      ex.StatusCode == System.Net.HttpStatusCode.Gone)
                 {
@@ -1244,6 +1259,11 @@ public sealed partial class AccountHost
                             ReferenceEquals(activeLinkFlowCts, scope) && status.Text != WaitingForNewDevice)
                             status.Text = WaitingForNewDevice;
                     });
+                }
+                catch (ServiceBusyException busy)
+                {
+                    await Task.Delay(LinkDropBusyDelay(busy), ct).ConfigureAwait(false);
+                    continue;
                 }
                 catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound ||
                                                      ex.StatusCode == System.Net.HttpStatusCode.Gone)
@@ -1495,6 +1515,11 @@ public sealed partial class AccountHost
                         if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope) && waiting is not null)
                             waiting.Text = waitingText;
                     });
+                }
+                catch (ServiceBusyException busy)
+                {
+                    await Task.Delay(LinkDropBusyDelay(busy), ct).ConfigureAwait(false);
+                    continue;
                 }
                 catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound ||
                                                      ex.StatusCode == System.Net.HttpStatusCode.Gone)
@@ -1975,12 +2000,13 @@ public sealed partial class AccountHost
             using var wire = new YinwyrWireClient(new Uri(creds.ServiceOrigin, UriKind.Absolute));
             await wire.CancelLinkDropAsync(creds.BoxId, creds.BoxAuthToken, includeSession: false, CancellationToken.None).ConfigureAwait(false);
         }
-        catch { }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"Link drop cancellation failed: {ex.GetType().Name}."); }
         finally { creds.Zero(); }
     }
 
     private static string FriendlyLinkError(Exception ex, string fallback) => ex switch
     {
+        ServiceBusyException => "YINWYR is busy right now. Wait a moment and try again.",
         HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone } =>
             "This code was not found or has expired.",
         HttpRequestException { StatusCode: System.Net.HttpStatusCode.Conflict } =>
@@ -2231,11 +2257,11 @@ public sealed partial class AccountHost
         {
             if (!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
             await RevokeDevicesCoreAsync([id], protector =>
-                lifecycle.RevokeDeviceAsync(id, protector, ct)).ConfigureAwait(false);
+                lifecycle.RevokeDeviceAsync(id, protector, ct));
             ct.ThrowIfCancellationRequested();
             shell?.RefreshAccountSummary();
             ShowShellContent();
-        });
+        }, DescribeRemovalFailure);
         cancel.Click += (_, _) => { ClearLinkPage(); ShowShellContent(); };
         Content = Page("Remove " + target.Label + "?",
             "This device will lose account access. Copies it already received remain.",
@@ -2266,26 +2292,12 @@ public sealed partial class AccountHost
         remove.Click += (_, _) => RunPageAction(remove, async ct =>
         {
             if (!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
-            try
-            {
-                await RevokeDevicesCoreAsync(targets, protector =>
-                    lifecycle.RevokeAllOtherDevicesAsync(targets, protector, ct)).ConfigureAwait(false);
-            }
-            catch (PartialDeviceRevocationException partial)
-            {
-                // Confirmed removals are already gone. Say exactly that and point
-                // at the device list instead of claiming all-or-nothing.
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    shell?.RefreshAccountSummary();
-                    shell?.ShowOperationError(partial.Message);
-                });
-                return;
-            }
+            await RevokeDevicesCoreAsync(targets, protector =>
+                lifecycle.RevokeAllOtherDevicesAsync(targets, protector, ct));
             ct.ThrowIfCancellationRequested();
             shell?.RefreshAccountSummary();
             ShowShellContent();
-        });
+        }, DescribeRemovalFailure);
         cancel.Click += (_, _) => { ClearLinkPage(); ShowShellContent(); };
         Content = Page(targets.Length == 1 ? "Remove 1 other device?" : $"Remove {targets.Length} other devices?",
             targets.Length == 1
@@ -2305,10 +2317,18 @@ public sealed partial class AccountHost
         _ = await remove(protector).ConfigureAwait(false);
     }
 
+    private static string DescribeRemovalFailure(Exception failure) => failure switch
+    {
+        PartialDeviceRevocationException partial => partial.Message,
+        CryptographicException or HttpRequestException or TimeoutException or OperationCanceledException =>
+            "Couldn't confirm removal. Check your devices before retrying.",
+        _ => DescribeWorkspaceFailure(failure)
+    };
+
     private void ShowRevocationProgress(byte[][] targets)
     {
         Content = Page("Devices", "Linked devices",
-            Note(targets.Length == 1 ? "Removing this device..." : $"Removing {targets.Length} devices..."),
+            Note(targets.Length == 1 ? "Removing the other device…" : $"Removing {targets.Length} devices…"),
             Progress());
         Touch();
     }

@@ -351,10 +351,15 @@ public sealed partial class AccountLifecycle
         try
         {
             var refreshed = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+            if (!refreshed.OwnDeviceActive ||
+                !refreshed.Freshness.IsCurrentFor(refreshed.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                return new PartialDeviceRevocationException(removed, targets.Length, -1, false, failure);
             var actual = refreshed.Chain.ActiveDevices.Select(d => d.DeviceId.ToArray()).ToArray();
-            return new PartialDeviceRevocationException(removed, targets.Length,
+            // The service may have committed a removal before the reply was lost.
+            int confirmed = targets.Count(target => !actual.Any(id => id.AsSpan().SequenceEqual(target)));
+            return new PartialDeviceRevocationException(confirmed, targets.Length,
                 actual.Count(d => !d.AsSpan().SequenceEqual(own)),
-                !SameDevices(actual, ExpectedAfter(initialActive, targets, removed)), failure);
+                !SameDevices(actual, ExpectedAfter(initialActive, targets, confirmed)), failure);
         }
         catch (Exception)
         {

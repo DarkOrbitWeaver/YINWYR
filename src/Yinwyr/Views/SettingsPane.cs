@@ -868,10 +868,6 @@ internal sealed class SettingsPane : UserControl
             list.Children.Add(new Border { Height = 1, Background = DividerBrush });
         }
 
-        if (snapshot.Devices.Count(d => !d.PendingRemoval && !d.AwaitingOwnerAdmission) > 1 &&
-            !snapshot.SyncEnabled)
-            list.Children.Add(Note("Device sync is off."));
-
         if (canManage)
         {
             if (snapshot.Devices.Count < ControlChainState.MaxDevicesPerAccount)

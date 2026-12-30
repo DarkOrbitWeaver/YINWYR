@@ -76,6 +76,23 @@ public sealed class RemovalAndGroupDeliveryTests
     }
 
     [Fact]
+    public async Task LostRemovalReplyUsesTheVerifiedDeviceCount()
+    {
+        using var service = new ContactServiceFixture();
+        await using var pc = await service.CreateAccountAsync("mira");
+        await using var phone = await service.LinkDeviceAsync(pc);
+        await using var tablet = await service.LinkDeviceAsync(pc);
+        service.FailPath = "/v1/control";
+        service.FailAfterStore = true;
+
+        var result = await Assert.ThrowsAsync<PartialDeviceRevocationException>(
+            () => pc.Lifecycle.RevokeAllOtherDevicesAsync([phone.DeviceId, tablet.DeviceId], new PlainKeyProtector()));
+        Assert.Equal(1, result.RemovedCount);
+        Assert.Equal(1, result.RemainingCount);
+        Assert.False(result.RosterChanged);
+    }
+
+    [Fact]
     public async Task RevokeAllReportsPartialProgressAndResumes()
     {
         using var service = new ContactServiceFixture();

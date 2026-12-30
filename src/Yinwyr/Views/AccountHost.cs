@@ -808,7 +808,8 @@ public sealed partial class AccountHost : UserControl
     // Page buttons that start network work go through here. The pressed button shows a
     // running state and stops taking presses, so a slow request cannot be started twice
     // and the user can see that it is working.
-    private void RunPageAction(Button button, Func<CancellationToken, Task> action)
+    private void RunPageAction(Button button, Func<CancellationToken, Task> action,
+        Func<Exception, string>? describeFailure = null)
     {
         if (operation is not null || locking is not null || stopped || stopping) return;
         if (!button.IsEnabled) return;
@@ -824,7 +825,7 @@ public sealed partial class AccountHost : UserControl
             button.Content = idleContent;
             button.IsEnabled = true;
             if (pageRoot is not null) pageRoot.IsEnabled = true;
-        });
+        }, describeFailure);
     }
 
     private static Control BusyButtonContent(object? idleContent)
