@@ -4539,14 +4539,23 @@ internal static partial class Program
             var list = pane.GetVisualDescendants().OfType<ItemsControl>()
                 .Single(c => c.ItemsPanelRoot is VirtualizingStackPanel);
             var scroll = list.GetVisualAncestors().OfType<ScrollViewer>().First();
-            Require(list.ItemCount == 150, $"Latest page expected 150 rows, found {list.ItemCount}.");
+            Require(list.ItemCount == 48, $"Opening page expected 48 rows, found {list.ItemCount}.");
 
+            scroll.Offset = new Vector(scroll.Offset.X, 0);
+            await SettleAsync(window);
+            await SettleAsync(window);
+            Require(list.ItemCount == 198, $"Older page should add 150 rows, found {list.ItemCount} total.");
+            var firstBubble = pane.GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Tag is MessageEntry m && m.Id == "m0253");
+            double firstY = firstBubble.TranslatePoint(default, scroll)!.Value.Y;
+            Require(firstY >= -firstBubble.Bounds.Height && firstY <= scroll.Viewport.Height,
+                $"First page merge moved the reading anchor outside the viewport (y={firstY:F1}).");
             scroll.Offset = new Vector(scroll.Offset.X, 0);
             await SettleAsync(window);
             await SettleAsync(window);
             Require(list.ItemCount == 300, $"Scrolling to the top should merge the older page, found {list.ItemCount} rows.");
             var anchorBubble = pane.GetVisualDescendants().OfType<Border>()
-                .SingleOrDefault(b => b.Tag is MessageEntry m && m.Id == "m0151");
+                .SingleOrDefault(b => b.Tag is MessageEntry m && m.Id == "m0103");
             Require(anchorBubble is not null, "The old top message stays resident after older messages merge above it.");
             var anchorY = anchorBubble!.TranslatePoint(default, scroll)!.Value.Y;
             Require(anchorY >= -anchorBubble!.Bounds.Height && anchorY <= scroll.Viewport.Height,
@@ -4554,7 +4563,7 @@ internal static partial class Program
             scroll.Offset = new Vector(scroll.Offset.X, Math.Max(0, scroll.Offset.Y + anchorY));
             await SettleAsync(window);
             var anchor = pane.CaptureHistoryPosition();
-            Require(anchor.MessageId == "m0151" && Math.Abs(anchor.Top) <= 8,
+            Require(anchor.MessageId == "m0103" && Math.Abs(anchor.Top) <= 8,
                 $"Reading position should settle on the same message at the top, got {anchor.MessageId ?? "none"} at {anchor.Top:F1}.");
             Capture(window, captures, "history-lazy-loaded.png");
 
@@ -4564,7 +4573,7 @@ internal static partial class Program
             Require(list.ItemCount == 150, "Returning to a cached chat paints its saved window immediately.");
             await SettleAsync(window);
             var restored = pane.CaptureHistoryPosition();
-            Require(restored.MessageId == "m0151", $"Returning to the chat should restore the reading anchor, got {restored.MessageId ?? "none"}.");
+            Require(restored.MessageId == "m0103", $"Returning to the chat should restore the reading anchor, got {restored.MessageId ?? "none"}.");
             Require(list.ItemCount == 150, $"The restored window holds 150 messages around the anchor, found {list.ItemCount} rows.");
 
             vault.RunWriteTransaction((conn, tx) =>
@@ -4582,7 +4591,7 @@ internal static partial class Program
             });
             await shell.RefreshLocalWorkspaceAsync();
             await SettleAsync(window);
-            Require(pane.CaptureHistoryPosition().MessageId == "m0151",
+            Require(pane.CaptureHistoryPosition().MessageId == "m0103",
                 "Refreshing while reading history must keep the reading anchor.");
             Require(list.ItemCount == 150,
                 $"Refreshing while reading history must keep the loaded range, found {list.ItemCount} rows.");
@@ -4590,7 +4599,7 @@ internal static partial class Program
             scroll.Offset = new Vector(scroll.Offset.X, Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
             await SettleAsync(window);
             await SettleAsync(window);
-            Require(list.ItemCount == 226,
+            Require(list.ItemCount == 274,
                 $"Scrolling to the bottom should merge the newer page, found {list.ItemCount} rows.");
             Require(pane.CaptureHistoryPosition().FollowLatest,
                 "Loading the newest page follows the latest message.");

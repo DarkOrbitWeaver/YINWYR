@@ -29,7 +29,6 @@ public sealed partial class LoginView : UserControl
 #endif
     private CancellationTokenSource? artworkLoad;
     private bool skipped;
-    private DispatcherTimer? revealTimer;
     private readonly Stopwatch revealClock = new();
 
     private bool usernameRequired;
@@ -218,7 +217,7 @@ public sealed partial class LoginView : UserControl
         {
             artworkAttachment++;
             artworkReady = false;
-            if (revealTimer is not null) Skip();
+            if (revealClock.IsRunning) Skip();
             artworkLoad?.Cancel();
             artworkLoad = null;
             loadingCompactArtwork = null;
@@ -288,33 +287,43 @@ public sealed partial class LoginView : UserControl
     private void Skip()
     {
         skipped = true;
-        revealTimer?.Stop();
-        revealTimer = null;
+        if (!revealClock.IsRunning) return;
         revealClock.Stop();
+        Hero.Opacity = Mark.Opacity = Wordmark.Opacity = 1;
         Mark.SetRevealProgress(600);
-        Wordmark.Opacity = 1;
     }
 
-    public void PlayReveal(bool reduceMotion = false)
+    public void PlayReveal(bool reduceMotion = false, bool firstLaunch = true)
     {
-        if (skipped || reduceMotion || revealTimer is not null)
+        if (skipped || reduceMotion || revealClock.IsRunning || TopLevel.GetTopLevel(this) is not { } top)
         {
             Skip();
             return;
         }
 
-        Mark.SetRevealProgress(0);
-        Wordmark.Opacity = 0;
         revealClock.Restart();
-        revealTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-        revealTimer.Tick += (_, _) =>
+        Frame(TimeSpan.Zero);
+
+        void Frame(TimeSpan frameTime)
         {
+            if (skipped) return;
             double elapsed = revealClock.Elapsed.TotalMilliseconds;
-            if (elapsed >= 600) { Skip(); return; }
-            Mark.SetRevealProgress(elapsed);
-            Wordmark.Opacity = Math.Clamp((elapsed - 360) / 240, 0, 1);
-        };
-        revealTimer.Start();
+            if (elapsed >= (firstLaunch ? 600 : 140))
+            {
+                Skip();
+                return;
+            }
+
+            if (firstLaunch)
+            {
+                Hero.Opacity = 1 - Math.Pow(Math.Max(0, 1 - elapsed / 320), 3);
+                Mark.SetRevealProgress(Math.Max(0, elapsed - 80));
+                Wordmark.Opacity = Math.Clamp((elapsed - 360) / 240, 0, 1);
+            }
+            else
+                Mark.Opacity = 0.72 + 0.28 * elapsed / 140;
+            top.RequestAnimationFrame(Frame);
+        }
     }
 
     protected override Size MeasureOverride(Size availableSize)

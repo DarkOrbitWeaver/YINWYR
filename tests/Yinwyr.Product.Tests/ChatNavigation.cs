@@ -81,11 +81,12 @@ internal static partial class Program
             Require(!jump.IsVisible && FromEnd() < 2, $"Jumping reaches the end (left {FromEnd():F0}).");
 
             // Come back to a saved position whose window leaves out the newest message.
+            int rowsBeforePaging = list.ItemCount;
             scroll.Offset = new Vector(0, 0);
             await SettleAsync(window);
             await SettleAsync(window);
             var oldest = list.ItemCount;
-            Require(oldest == 300, $"Expected two pages, found {oldest} rows.");
+            Require(oldest == rowsBeforePaging + 150, $"Expected one older page after {rowsBeforePaging} rows, found {oldest}.");
             scroll.Offset = new Vector(0, 2000);
             await SettleAsync(window);
             shell.SelectConversation("other");
@@ -101,7 +102,7 @@ internal static partial class Program
             await SettleAsync(window);
             Require(HasNewest() && !jump.IsVisible && FromEnd() < 2,
                 $"Jumping loads the newest page and follows its end (left {FromEnd():F0}).");
-            Require(list.ItemCount == 150, $"A late page from the old window isn't appended ({list.ItemCount} rows).");
+            Require(list.ItemCount == 48, $"A late page from the old window isn't appended ({list.ItemCount} rows).");
         }
         finally
         {

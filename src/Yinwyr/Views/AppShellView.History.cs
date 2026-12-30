@@ -89,10 +89,12 @@ public sealed partial class AppShellView
     private static MessageWindow? ReadHistoryWindow(EncryptedVault vault, string chatId, MessageCursor? firstUnread,
         ChatPane.HistoryPosition? savedPosition)
     {
+        // Fill the viewport first. Scrolling loads the remaining history.
+        const int openingRows = 48;
         MessageWindow? window = null;
         if (firstUnread is not null)
         {
-            window = vault.ReadConversationWindow(chatId, firstUnread, before: false, inclusive: true);
+            window = vault.ReadConversationWindow(chatId, firstUnread, before: false, inclusive: true, limit: openingRows);
         }
         else if (savedPosition?.MessageId is { } anchorId &&
             vault.ReadMessageCursor(chatId, anchorId) is { } anchorCursor)
@@ -104,7 +106,7 @@ public sealed partial class AppShellView
             if (before is not null)
                 window = MergeWindows(before, after ?? new MessageWindow([], false, false));
         }
-        if (window is null) window = vault.ReadConversationWindow(chatId, null);
+        if (window is null) window = vault.ReadConversationWindow(chatId, null, limit: openingRows);
         return window;
     }
 

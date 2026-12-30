@@ -434,7 +434,7 @@ public sealed partial class AccountHost : UserControl
             }
         });
         if (!stopped && !stopping && ReferenceEquals(Content, login))
-            login.PlayReveal(platformReducedMotion || !firstLaunch);
+            login.PlayReveal(platformReducedMotion, firstLaunch);
     }
 
     private void ShowGuestEntry(string? message = null)

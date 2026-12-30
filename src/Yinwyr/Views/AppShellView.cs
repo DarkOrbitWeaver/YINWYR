@@ -2041,8 +2041,8 @@ public sealed partial class AppShellView : UserControl
         ProjectLayout();
         if (entering)
         {
-            double offset = OperatingSystem.IsAndroid() ? 24 : 0;
-            AnimateWorkspace(list: false, detail: true, offset, MotionPrefs.DialogIn(false), 0.94);
+            double offset = OperatingSystem.IsAndroid() ? 16 : 0;
+            AnimateWorkspace(list: false, detail: true, offset, MotionPrefs.Focus(MotionReduced), 0.97);
         }
 
         if (focusComposer)
