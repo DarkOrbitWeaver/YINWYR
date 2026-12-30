@@ -221,6 +221,27 @@ public sealed class AccountSyncCoordinatorTests
     }
 
     [Fact]
+    public async Task PartialInboxPassRetriesAfterTheWaitWithoutAnotherHint()
+    {
+        var clock = new VirtualClock();
+        var source = new FakeSource(clock);
+        var host = new FakeHost();
+        await using var sync = new AccountSyncCoordinator(source, host, clock);
+        bool first = true;
+        source.Sync = (_, _) =>
+        {
+            if (!first) return Task.FromResult(Quiet);
+            first = false;
+            return Task.FromResult(new InboxSyncResult(true, [], RetryAfterSeconds: 90));
+        };
+
+        sync.Start();
+        await UntilAsync(() => source.Count("sync full") >= 2, "retry of a partial inbox");
+        var attempts = source.Times("sync full");
+        Assert.True(attempts[1] >= attempts[0] + 90);
+    }
+
+    [Fact]
     public async Task TransportFailureBacksOffAndKeepsTheWakeHint()
     {
         var clock = new VirtualClock();

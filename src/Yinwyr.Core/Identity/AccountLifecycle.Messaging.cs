@@ -197,8 +197,6 @@ public sealed partial class AccountLifecycle
             }
             catch (ServiceBusyException ex)
             {
-                // A busy service will answer the same way for the next peer.
-                // Finish this pass, then carry the wait back to the caller.
                 if (ex.RetryAfterSeconds is long retryAfter)
                     busyRetryAfterSeconds = Math.Max(busyRetryAfterSeconds ?? 0, retryAfter);
                 Skipped(ex);
@@ -237,6 +235,8 @@ public sealed partial class AccountLifecycle
         }
         foreach (var peer in peers)
         {
+            // Leave the remaining chats for the retry. Grant revocations below still run.
+            if (busyRetryAfterSeconds.HasValue) break;
             await TryStepAsync("one conversation", async () =>
             {
                 var (received, pending, sealedPending) =

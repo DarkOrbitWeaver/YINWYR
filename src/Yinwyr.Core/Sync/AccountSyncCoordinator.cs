@@ -322,6 +322,7 @@ public sealed class AccountSyncCoordinator : IAsyncDisposable
                 {
                     // Part of the pass was turned away. What succeeded is kept; the rest waits with everything else.
                     CloseServiceGate(retryAfter);
+                    if (fullPass) KeepRequest(SyncWork.Inbox);
                     atCapacity = true;
                 }
                 failure.Reset();
