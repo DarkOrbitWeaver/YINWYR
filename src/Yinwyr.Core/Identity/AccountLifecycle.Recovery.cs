@@ -7,12 +7,23 @@ namespace Yinwyr.Core.Identity;
 
 public sealed partial class AccountLifecycle
 {
+    private const string UnconfirmedRecovery = "This device can't confirm that account recovery.";
+
+    private void RequireConfirmedRecoveryGeneration(ControlChainState chain, ulong acceptedGeneration = 1)
+    {
+        // A signed higher generation alone does not prove the recovery wait or absence of rejection.
+        if (!allowUnqualifiedRecovery && chain.RecoveryGeneration > acceptedGeneration)
+            throw new CryptographicException(UnconfirmedRecovery);
+    }
+
     // Recovery restores identity, not message history or the previous administrator.
     // This entry point requires an unused encrypted installation and explicit user
     // confirmation of the consequences. The offline seed never crosses the service boundary.
     public Task RecoverAccountAsync(string recoveryRecord, string newPassword, string deviceLabel,
         IVaultKeyProtector adminProtector, CancellationToken ct = default) => RunAsync(async token =>
     {
+        if (!allowUnqualifiedRecovery)
+            throw new InvalidOperationException("Clean-device recovery is unavailable.");
         if (vault.HasAccount() || vault.HasPendingDeviceLink())
             throw new InvalidOperationException("Recovery requires an unused installation.");
         if (!adminProtector.ProbeQualification().CanProtectPrivateKeys)

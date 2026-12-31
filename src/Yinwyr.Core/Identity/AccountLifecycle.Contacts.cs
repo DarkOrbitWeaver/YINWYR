@@ -124,6 +124,12 @@ public sealed partial class AccountLifecycle
         if(!chain.AccountId.AsSpan().SequenceEqual(peerId) ||
             !CryptographicOperations.FixedTimeEquals(RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey),fingerprint))
             throw new ContactIdentityMismatchException("Contact identity does not match the verified fingerprint.");
+        ulong acceptedGeneration = 1;
+        if (checkpoint is { RecoveryGeneration: > 1 } &&
+            vault.FindContact(peerId) is { } savedContact &&
+            savedContact.RecoveryPublicKey.AsSpan().SequenceEqual(chain.RecoveryPublicKey))
+            acceptedGeneration = checkpoint.RecoveryGeneration;
+        RequireConfirmedRecoveryGeneration(chain, acceptedGeneration);
         byte[] nonce=RandomNumberGenerator.GetBytes(16);
         var commitment=await verifier.FetchFreshCommitmentAsync(peerId,chain.HeadDigest,nonce,ct).ConfigureAwait(false);
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();

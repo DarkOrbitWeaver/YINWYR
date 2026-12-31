@@ -39,10 +39,12 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     private readonly Dictionary<string, List<Envelope>> inboxes = [];
     private readonly Dictionary<string, (string Device, SortedDictionary<long, byte[]> Chunks)> uploads = [];
     private readonly Dictionary<string, Dictionary<long, object>> groupOrder = [];
+    private readonly bool allowUnqualifiedRecovery;
     private long sequence;
 
-    internal ContactServiceFixture()
+    internal ContactServiceFixture(bool allowUnqualifiedRecovery = false)
     {
+        this.allowUnqualifiedRecovery = allowUnqualifiedRecovery;
         (witnessSeed, witnessKey) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
 #if DEBUG
         // CI runs this suite in Release, where the account capability gates are
@@ -109,15 +111,17 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
         lock (sync) introductions[Hex(account)] = [.. items];
     }
 
-    internal Task<TestAccount> CreateAccountAsync(string handle) => CreateAccountAsync(handle, this, witnessKey);
+    internal Task<TestAccount> CreateAccountAsync(string handle) => CreateAccountAsync(handle, this, witnessKey, allowUnqualifiedRecovery);
 
-    internal static async Task<TestAccount> CreateAccountAsync(string handle, HttpMessageHandler service, byte[] witnessKey)
+    internal static async Task<TestAccount> CreateAccountAsync(string handle, HttpMessageHandler service, byte[] witnessKey,
+        bool allowUnqualifiedRecovery = false)
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-contact-");
         byte[] key = RandomNumberGenerator.GetBytes(32);
         var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
         var wire = new YinwyrWireClient(new Uri(Origin), service);
-        var lifecycle = new AccountLifecycle(vault, wire, Origin, new HttpFreshnessWitness(WitnessUri, witnessKey, handler: service));
+        var lifecycle = new AccountLifecycle(vault, wire, Origin,
+            new HttpFreshnessWitness(WitnessUri, witnessKey, handler: service), allowUnqualifiedRecovery);
         string recoveryKey = "";
         await lifecycle.RegisterAsync(handle, handle, "Test device", "correct horse battery staple", new PlainKeyProtector(),
             (record, _) =>
@@ -136,7 +140,8 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
         byte[] key = RandomNumberGenerator.GetBytes(32);
         var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
         var wire = new YinwyrWireClient(new Uri(Origin), this);
-        var lifecycle = new AccountLifecycle(vault, wire, Origin, new HttpFreshnessWitness(WitnessUri, witnessKey, handler: this));
+        var lifecycle = new AccountLifecycle(vault, wire, Origin,
+            new HttpFreshnessWitness(WitnessUri, witnessKey, handler: this), allowUnqualifiedRecovery: true);
         await lifecycle.RecoverAccountAsync(lost.RecoveryKey, "a new correct horse battery", "New device", new PlainKeyProtector());
         return new TestAccount(directory.FullName, key, vault, wire, lifecycle, lost.Id, vault.LoadAccountState()!.OwnDeviceId, lost.RecoveryKey);
     }
@@ -147,7 +152,8 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
         byte[] key = RandomNumberGenerator.GetBytes(32);
         var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
         var wire = new YinwyrWireClient(new Uri(Origin), this);
-        var lifecycle = new AccountLifecycle(vault, wire, Origin, new HttpFreshnessWitness(WitnessUri, witnessKey, handler: this));
+        var lifecycle = new AccountLifecycle(vault, wire, Origin,
+            new HttpFreshnessWitness(WitnessUri, witnessKey, handler: this), allowUnqualifiedRecovery);
         return new TestAccount(directory.FullName, key, vault, wire, lifecycle, [], [], "");
     }
 

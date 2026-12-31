@@ -30,6 +30,7 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
     private readonly YinwyrWireClient wire;
     private readonly HttpFreshnessWitness? witness;
     private readonly string serviceOrigin;
+    private readonly bool allowUnqualifiedRecovery;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly OwnerDeviceSync sync;
     private readonly CancellationTokenSource closing = new();
@@ -39,6 +40,12 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
 
     public AccountLifecycle(EncryptedVault vault, YinwyrWireClient wire, string serviceOrigin,
         HttpFreshnessWitness? witness = null)
+        : this(vault, wire, serviceOrigin, witness, allowUnqualifiedRecovery: false)
+    {
+    }
+
+    internal AccountLifecycle(EncryptedVault vault, YinwyrWireClient wire, string serviceOrigin,
+        HttpFreshnessWitness? witness, bool allowUnqualifiedRecovery)
     {
         if (!Uri.TryCreate(serviceOrigin, UriKind.Absolute, out var origin) ||
             origin.Scheme != Uri.UriSchemeHttps || origin.UserInfo.Length != 0 ||
@@ -50,6 +57,7 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         this.wire = wire;
         this.witness = witness;
         this.serviceOrigin = serviceOrigin;
+        this.allowUnqualifiedRecovery = allowUnqualifiedRecovery;
         sync = new OwnerDeviceSync(this, vault, wire);
         lifetime = closing.Token;
     }

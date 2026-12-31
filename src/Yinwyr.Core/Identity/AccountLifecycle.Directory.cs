@@ -96,6 +96,7 @@ public sealed partial class AccountLifecycle
         var chain = ControlChainState.ReplayLog(log);
         if (!chain.AccountId.AsSpan().SequenceEqual(checkpoint.AccountId))
             throw new CryptographicException("Directory returned a different identity.");
+        RequireConfirmedRecoveryGeneration(chain, checkpoint.Generation);
 
         byte[] nonce = RandomNumberGenerator.GetBytes(16);
         var commitment = await verifier.FetchFreshCommitmentAsync(chain.AccountId, chain.HeadDigest, nonce, ct)

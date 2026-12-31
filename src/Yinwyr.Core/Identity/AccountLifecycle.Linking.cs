@@ -301,6 +301,7 @@ public sealed partial class AccountLifecycle
         var verified = PairingCeremony.VerifyAdmission(request, approval, log);
         if (!verified.Chain.AccountId.AsSpan().SequenceEqual(accountId))
             throw new CryptographicException("Wrong directory account.");
+        RequireConfirmedRecoveryGeneration(verified.Chain);
         byte[] nonce = RandomNumberGenerator.GetBytes(16);
         var commitment = await verifier.FetchFreshCommitmentAsync(accountId, verified.Chain.HeadDigest, nonce, ct).ConfigureAwait(false);
         var proof = FreshnessEvaluator.Evaluate(verified.Chain, commitment, nonce, verifier.WitnessPublicKey,

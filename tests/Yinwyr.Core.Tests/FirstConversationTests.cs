@@ -515,7 +515,7 @@ public sealed class FirstConversationTests
     [InlineData(true)]
     public async Task SigningInAfterAnInterruptedRecoveryNeverSubmitsAnotherReset(bool committed)
     {
-        using var service = new ContactServiceFixture();
+        using var service = new ContactServiceFixture(allowUnqualifiedRecovery: true);
         await using var old = await service.CreateAccountAsync("retained");
         await using var candidate = service.CreateUnusedInstallation();
         const string password = "a new correct horse battery";
@@ -534,6 +534,53 @@ public sealed class FirstConversationTests
         Assert.Equal(committed, candidate.Vault.LoadEnrollment()!.IsConfirmed);
         Assert.DoesNotContain("/v1/recovery/reset", service.Paths);
         if (!committed) Assert.DoesNotContain("/v1/auth/finish", service.Paths);
+    }
+
+    [Fact]
+    public async Task ClientsRefuseAReplacementRosterEvenWhenTheRelayAndWitnessAcceptIt()
+    {
+        using var service = new ContactServiceFixture();
+        await using var owner = await service.CreateAccountAsync("owner");
+        await using var contact = await service.CreateAccountAsync("contact");
+        await using var newContact = await service.CreateAccountAsync("newcontact");
+        await using var requestedLink = service.CreateUnusedInstallation();
+        byte[] confirmedCode = Fingerprint(owner);
+        await contact.Lifecycle.VerifyContactAsync(owner.Id, confirmedCode);
+        var oldCheckpoint = contact.Vault.ReadPeerCheckpoint(owner.Id)!;
+
+        // The fixture's recovery client can submit the old recovery format, and its witness signs the new head.
+        await using var replacement = await service.RecoverAsync(owner);
+        Assert.Equal(confirmedCode, Fingerprint(replacement));
+        var removal = await Assert.ThrowsAsync<CryptographicException>(() => owner.Lifecycle.SyncDirectInboxesAsync());
+        Assert.Contains("can't confirm", removal.Message);
+        Assert.Equal(1UL, owner.Vault.ReadDirectoryCheckpoint().Generation);
+
+        await Assert.ThrowsAsync<CryptographicException>(() => contact.Lifecycle.VerifyContactAsync(owner.Id, confirmedCode));
+        await Assert.ThrowsAsync<CryptographicException>(() => newContact.Lifecycle.VerifyContactAsync(owner.Id, confirmedCode));
+        Assert.Equal(oldCheckpoint.HeadDigest, contact.Vault.ReadPeerCheckpoint(owner.Id)!.HeadDigest);
+        Assert.Null(newContact.Vault.ReadPeerCheckpoint(owner.Id));
+
+        byte[] request = await requestedLink.Lifecycle.BeginDeviceLinkAsync(owner.Id, "Linked test");
+        var approval = await replacement.Lifecycle.ApproveDeviceRequestAsync(request, new ContactServiceFixture.PlainKeyProtector());
+        service.Paths.Clear();
+        await Assert.ThrowsAsync<CryptographicException>(() =>
+            requestedLink.Lifecycle.CompleteDeviceLinkAsync(approval.ApprovalReturn));
+        Assert.DoesNotContain("/v1/link/enroll", service.Paths);
+        Assert.False(requestedLink.Vault.HasAccount());
+    }
+
+    [Fact]
+    public async Task ANormalClientCannotSubmitTheUnqualifiedRecoveryFormat()
+    {
+        using var service = new ContactServiceFixture();
+        await using var owner = await service.CreateAccountAsync("owner");
+        await using var replacement = service.CreateUnusedInstallation();
+        service.Paths.Clear();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => replacement.Lifecycle.RecoverAccountAsync(
+            owner.RecoveryKey, "a new correct horse battery", "Replacement", new ContactServiceFixture.PlainKeyProtector()));
+        Assert.Empty(service.Paths);
+        Assert.False(replacement.Vault.HasAccount());
     }
 
     [Fact]
@@ -840,7 +887,7 @@ public sealed class FirstConversationTests
     [Fact]
     public async Task ADeviceReplacedByAccountRecoveryIsToldItWasRemoved()
     {
-        using var service = new ContactServiceFixture();
+        using var service = new ContactServiceFixture(allowUnqualifiedRecovery: true);
         await using var old = await service.CreateAccountAsync("mira");
         await using var recovered = await service.RecoverAsync(old);
 
@@ -947,7 +994,7 @@ public sealed class FirstConversationTests
     [InlineData(false)]
     public async Task ARecoveredPersonCanBeMessagedAgainOnceTheCodesMatch(bool creatorRecovers)
     {
-        using var service = new ContactServiceFixture();
+        using var service = new ContactServiceFixture(allowUnqualifiedRecovery: true);
         var (creator, requester) = await service.CreatePairAsync();
         await using var first = creator;
         await using var second = requester;

@@ -2,6 +2,8 @@ namespace Yinwyr.Core;
 
 public static class AccountAvailability
 {
+    public static bool CanRecoverAccount => false;
+
 #if DEBUG
     private static bool debugOverride;
 
@@ -10,7 +12,6 @@ public static class AccountAvailability
     public static bool CanSignIn => debugOverride;
     public static bool CanCreateAccount => debugOverride;
     public static bool CanLinkDevices => debugOverride;
-    public static bool CanRecoverAccount => debugOverride;
     public static bool CanSendMessages => debugOverride;
     public static bool CanSendAttachments => debugOverride;
     public static bool CanUseVoiceNotes => debugOverride;
@@ -23,7 +24,6 @@ public static class AccountAvailability
     public const bool CanSignIn = true;
     public const bool CanCreateAccount = true;
     public static bool CanLinkDevices => true;
-    public static bool CanRecoverAccount => false;
     public const bool CanSendMessages = true;
     public const bool CanSendAttachments = true;
     public static bool CanUseVoiceNotes => true;
