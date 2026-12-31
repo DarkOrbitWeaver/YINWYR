@@ -989,7 +989,8 @@ public sealed partial class AccountHost : UserControl
         {
             if (fence.IsStillValid(generation))
             {
-                if (lockMode == AppLockMode.RequireUnlockKey)
+                if (lockMode == AppLockMode.RequireUnlockKey && lifecycle is { } active &&
+                    await active.VerifyOwnDeviceRemovedAsync(CancellationToken.None))
                 {
                     await WipeRevokedHighRiskDeviceAsync();
                     return;

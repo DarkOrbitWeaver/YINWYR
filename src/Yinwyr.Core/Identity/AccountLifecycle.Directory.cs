@@ -47,6 +47,29 @@ public sealed partial class AccountLifecycle
 
     // Service authentication and current membership are separate authorities.
     // The witness is owner-configured and pinned; a service response never supplies it.
+    // Confirms with Alpha's signed control chain and the pinned witness before a
+    // High risk device ever erases its local vault. Never trusts a raw relay 401.
+    public async Task<bool> VerifyOwnDeviceRemovedAsync(CancellationToken ct = default)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            return await RunAsync(async token =>
+            {
+                if (HasWitnessedClosureLocally()) return true;
+                var current = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+                return !current.OwnDeviceActive;
+            }, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or
+            HttpRequestException or IOException or CryptographicException or InvalidDataException or
+            InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
     private void NotifyIfTampered(FreshnessDecision decision)
     {
         if (decision.Status is FreshnessStatus.ConflictingHead or FreshnessStatus.FloorRegression or FreshnessStatus.ClockRegression)
