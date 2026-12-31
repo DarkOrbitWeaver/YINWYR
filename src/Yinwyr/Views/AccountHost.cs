@@ -1359,6 +1359,8 @@ public sealed partial class AccountHost : UserControl
             return;
         ClearLinkPage();
         var useAlphaDevice = Store().CanUseDeviceUnlock;
+        var subtitle = Note("");
+        subtitle.Margin = new Thickness(0, -8, 0, 4);
         var recovery = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key", showLabel: true);
         var password = new PasswordInput("New password", AccountPassword.MaxLength, "New password", "new password", showLabel: true);
         var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password confirmation", showLabel: true);
@@ -1371,6 +1373,9 @@ public sealed partial class AccountHost : UserControl
 
         void UpdateMode()
         {
+            subtitle.Text = usingAlpha
+                ? "Confirm on this Alpha device to set a new password."
+                : "Use your recovery key.";
             recovery.IsVisible = !usingAlpha;
             revokeOthers.IsVisible = usingAlpha;
             useRecoveryToggle.IsVisible = useAlphaDevice && usingAlpha;
@@ -1443,11 +1448,8 @@ public sealed partial class AccountHost : UserControl
             ShowEntry(ScreenProtectionUnavailable, allowAutoOpen: false);
             return;
         }
-        string subtitle = usingAlpha
-            ? "Confirm on this Alpha device to set a new password."
-            : "Use the recovery key from when you created your account.";
-        Content = Page("Reset password", subtitle,
-            recovery, password, confirm, revokeOthers, error, submit, useRecoveryToggle, back);
+        Content = Page("Reset password", "",
+            subtitle, recovery, password, confirm, revokeOthers, error, submit, useRecoveryToggle, back);
         FocusEntryPage(usingAlpha ? password.FocusInput : recovery.FocusInput);
         Touch();
     }
@@ -2393,7 +2395,7 @@ public sealed partial class AccountHost : UserControl
             }
             if (!string.Equals(candidate, repeated, StringComparison.Ordinal))
             {
-                error.Text = "Passphrases do not match.";
+                error.Text = "Passwords don't match.";
                 confirm.FocusInput();
                 return;
             }
