@@ -152,16 +152,18 @@ public sealed class ExternalSecretVaultTests
     public async Task PassphraseProtectorRoundTripsAndRejectsTampering()
     {
         string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var fast = new Yinwyr.Core.Identity.Argon2idSettings(16_384, 1, 1);
         var protector = new PassphraseVaultKeyProtector(
             _ => Task.FromResult("correct horse battery staple"),
-            _ => Task.FromResult("correct horse battery staple"));
+            _ => Task.FromResult("correct horse battery staple"),
+            settings: fast);
         Assert.True(protector.ProbeQualification().CanProtectKeys);
         byte[] key = RandomNumberGenerator.GetBytes(32);
         byte[] context = "yinwyr-vault-v1"u8.ToArray();
         try
         {
             byte[] envelope = await protector.WrapAsync(key, context, default);
-            Assert.Equal("YVP1"u8.ToArray(), envelope[..4]);
+            Assert.Equal("YVP2"u8.ToArray(), envelope[..4]);
             Assert.Equal(key, await protector.UnwrapAsync(envelope, context, default));
             await Assert.ThrowsAnyAsync<CryptographicException>(() => protector.UnwrapAsync(envelope, "yinwyr-admin-v1"u8.ToArray(), default));
 
@@ -169,10 +171,10 @@ public sealed class ExternalSecretVaultTests
             tampered[^1] ^= 1;
             await Assert.ThrowsAnyAsync<CryptographicException>(() => protector.UnwrapAsync(tampered, context, default));
 
-            var wrong = new PassphraseVaultKeyProtector(_ => Task.FromResult("wrong horse battery staple"));
+            var wrong = new PassphraseVaultKeyProtector(_ => Task.FromResult("wrong horse battery staple"), settings: fast);
             await Assert.ThrowsAnyAsync<CryptographicException>(() => wrong.UnwrapAsync(envelope, context, default));
 
-            var tooShort = new PassphraseVaultKeyProtector(_ => Task.FromResult("short"), _ => Task.FromResult("short"));
+            var tooShort = new PassphraseVaultKeyProtector(_ => Task.FromResult("short"), _ => Task.FromResult("short"), settings: fast);
             await Assert.ThrowsAnyAsync<CryptographicException>(() => tooShort.WrapAsync(key, context, default));
 
             var store = new ProtectedVault(root, protector);
@@ -191,6 +193,59 @@ public sealed class ExternalSecretVaultTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, true);
         }
+    }
+
+    [Fact]
+    public async Task Argon2idWithHardwareAntiClusterBlocksCopiedVaultAndDestroysKey()
+    {
+        using var hardware = new HardwareFixture();
+        var fast = new Yinwyr.Core.Identity.Argon2idSettings(16_384, 1, 1);
+        var protector = new PassphraseVaultKeyProtector(
+            _ => Task.FromResult("correct horse battery staple"),
+            _ => Task.FromResult("correct horse battery staple"),
+            hardwareProtector: hardware,
+            settings: fast);
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] context = "yinwyr-vault-v1"u8.ToArray();
+        byte[] envelope = await protector.WrapAsync(key, context, default);
+        Assert.Equal(key, await protector.UnwrapAsync(envelope, context, default));
+        Assert.Equal(1, hardware.UnwrapCalls);
+
+        // Wrong password stops before touching hardware.
+        var wrong = new PassphraseVaultKeyProtector(
+            _ => Task.FromResult("wrong horse battery staple"),
+            hardwareProtector: hardware,
+            settings: fast);
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => wrong.UnwrapAsync(envelope, context, default));
+        Assert.Equal(1, hardware.UnwrapCalls);
+
+        // Copied file without the hardware key fails closed even with the right password.
+        var noHardware = new PassphraseVaultKeyProtector(_ => Task.FromResult("correct horse battery staple"), settings: fast);
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => noHardware.UnwrapAsync(envelope, context, default));
+
+        // Different hardware chip fails closed.
+        using var otherHardware = new HardwareFixture();
+        var otherDevice = new PassphraseVaultKeyProtector(
+            _ => Task.FromResult("correct horse battery staple"),
+            hardwareProtector: otherHardware,
+            settings: fast);
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => otherDevice.UnwrapAsync(envelope, context, default));
+    }
+
+    [Fact]
+    public void PasswordStrengthAndDomainSeparationBehaveCleanly()
+    {
+        Assert.Equal(Yinwyr.Core.Identity.PasswordStrength.Weak, Yinwyr.Core.Identity.AccountPassword.EstimateStrength("12345678"));
+        Assert.Equal(Yinwyr.Core.Identity.PasswordStrength.Good, Yinwyr.Core.Identity.AccountPassword.EstimateStrength("bluesky1234"));
+        Assert.Equal(Yinwyr.Core.Identity.PasswordStrength.Strong, Yinwyr.Core.Identity.AccountPassword.EstimateStrength("correct horse battery staple"));
+
+        var fast = new Yinwyr.Core.Identity.Argon2idSettings(16_384, 1, 1);
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] authKey = new byte[32];
+        byte[] vaultKey = new byte[32];
+        Yinwyr.Core.Identity.AccountPassword.DeriveArgon2id("correct horse battery staple", salt, "yinwyr-auth-v2"u8, fast, authKey);
+        Yinwyr.Core.Identity.AccountPassword.DeriveArgon2id("correct horse battery staple", salt, "yinwyr-vault-v2"u8, fast, vaultKey);
+        Assert.NotEqual(authKey, vaultKey);
     }
 
     private sealed class TestQualification(IVaultKeyProtector inner) : IVaultKeyProtector

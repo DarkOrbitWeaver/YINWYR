@@ -17,7 +17,7 @@ import {
 } from "./link-drop.js";
 import { completeEnrollment } from "./enrollment.js";
 import { readRecoveryRequest, rejectRecoveryRequest } from "./recovery-delay.js";
-import { handleDeviceSession, handlePasswordReset, handlePasswordSignIn, handleAuthStart, handleAuthLogout, handleRevokeSelf, renewalAccount, requireSession, trySession } from "./auth.js";
+import { handleAlphaPasswordReset, handleDeviceSession, handlePasswordReset, handlePasswordSignIn, handleAuthStart, handleAuthLogout, handleRevokeSelf, renewalAccount, requireSession, trySession } from "./auth.js";
 import { decodeCborIntMap } from "./cbor.js";
 import { sha256, toHex } from "./crypto.js";
 import { purgeStaleRowsIfDue } from "./retention.js";
@@ -183,6 +183,17 @@ export default {
           await enforceRouteRateLimit(env, request, "auth", nowSec);
           try {
             responseBytes = await handlePasswordReset(env, body, nowSec, async () => { await charge("unauthenticated"); });
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) {
+              try { await checkAndIncrementDailyBudget(env, "failed_critical", nowSec); } catch { /* keep the 401 */ }
+            }
+            throw error;
+          }
+          break;
+        case "/v1/auth/password/reset-alpha":
+          await enforceRouteRateLimit(env, request, "auth", nowSec);
+          try {
+            responseBytes = await handleAlphaPasswordReset(env, body, nowSec, async () => { await charge("unauthenticated"); });
           } catch (error) {
             if (error instanceof ApiError && error.status === 401) {
               try { await checkAndIncrementDailyBudget(env, "failed_critical", nowSec); } catch { /* keep the 401 */ }

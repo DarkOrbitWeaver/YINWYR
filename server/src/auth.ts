@@ -6,7 +6,7 @@ import { isPasswordIterations, isPasswordKey, isPasswordSalt, passwordVerifier }
 import { leaveCallsOnRevocation } from "./calls.js";
 import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
 
-const AUTH_CEREMONIES = new Set(["register", "login", "device", "link", "recover", "reset", "revoke-self"]);
+const AUTH_CEREMONIES = new Set(["register", "login", "device", "link", "recover", "reset", "reset-alpha", "revoke-self"]);
 
 export async function handleAuthStart(request: Request, env: Env, body: Uint8Array, nowSec: number,
   admit?: () => Promise<void>): Promise<Uint8Array> {
@@ -33,7 +33,8 @@ export async function handleAuthStart(request: Request, env: Env, body: Uint8Arr
   }
   if (!accountIdHex) throw new ApiError(400, "missing_account", "Account required.");
 
-  const needsBinding = ceremony === "register" || ceremony === "link" || ceremony === "recover" || ceremony === "reset";
+  const needsBinding = ceremony === "register" || ceremony === "link" || ceremony === "recover" ||
+    ceremony === "reset" || ceremony === "reset-alpha";
   const binding = fields.get(3);
   if (needsBinding && (!(binding instanceof Uint8Array) || binding.length !== 48 || fields.size !== 3))
     throw new ApiError(400, "invalid_binding", "Enrollment binding is required.");
@@ -217,6 +218,91 @@ export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: nu
   ]);
   if ((updated?.meta?.changes ?? 0) !== 1)
     throw new ApiError(401, "invalid_recovery_key", "Recovery key or device was not accepted.");
+  const resetDevices = await env.YINWYR_ACCOUNTS.prepare("SELECT device_id FROM devices WHERE account_id = ?")
+    .bind(accountHex).all<{ device_id: string }>();
+  await Promise.allSettled((resetDevices.results ?? []).map(device =>
+    closeWakeSockets(env, accountHex, device.device_id)));
+  return issueSession(env, accountHex, deviceHex, nowSec);
+}
+
+// Resets the account password using Alpha's ML-DSA-44 administrator signature
+// plus the active registered device key. No recovery phrase is required.
+export async function handleAlphaPasswordReset(env: Env, body: Uint8Array, nowSec: number,
+  admit?: () => Promise<void>): Promise<Uint8Array> {
+  const fields = decodeCborIntMap(body);
+  const challengeId = fields.get(1);
+  const accountId = fields.get(2);
+  const deviceId = fields.get(3);
+  const passwordKey = fields.get(4);
+  const passwordSalt = fields.get(5);
+  const passwordIterations = fields.get(6);
+  const adminSig = fields.get(7);
+  const deviceSig = fields.get(8);
+
+  if (typeof challengeId !== "string" || fields.size !== 8 ||
+      !(accountId instanceof Uint8Array) || accountId.length !== 32 ||
+      !(deviceId instanceof Uint8Array) || deviceId.length !== 16 ||
+      !isPasswordKey(passwordKey) || !isPasswordSalt(passwordSalt) || !isPasswordIterations(passwordIterations) ||
+      !(adminSig instanceof Uint8Array) || adminSig.length !== 2420 ||
+      !(deviceSig instanceof Uint8Array) || deviceSig.length !== 64) {
+    throw new ApiError(400, "invalid_password_reset", "Malformed password reset request.");
+  }
+
+  const accountHex = toHex(accountId);
+  const deviceHex = toHex(deviceId);
+  await refuseIfLocked(env, accountHex, nowSec);
+
+  const binding = await sha384(encodeCbor([
+    "yinwyr-alpha-password-reset-v1", accountId, deviceId, passwordSalt, passwordIterations, passwordKey,
+  ]));
+  const challenge = await env.YINWYR_ACCOUNTS.prepare(
+    "SELECT nonce, registration_binding FROM challenges WHERE challenge_id = ? AND ceremony = 'reset-alpha' AND account_id = ? AND used = 0 AND expires_at > ?"
+  ).bind(challengeId, accountHex, nowSec).first<{ nonce: ArrayBuffer; registration_binding: ArrayBuffer | null }>();
+  if (!challenge?.registration_binding || !constantTimeEqual(new Uint8Array(challenge.registration_binding), binding))
+    throw new ApiError(401, "invalid_challenge", "Reset challenge expired or already consumed.");
+
+  const consumed = await env.YINWYR_ACCOUNTS.prepare(
+    "UPDATE challenges SET used = 1 WHERE challenge_id = ? AND ceremony = 'reset-alpha' AND account_id = ? AND used = 0 AND expires_at > ?"
+  ).bind(challengeId, accountHex, nowSec).run();
+  if ((consumed.meta?.changes ?? 0) !== 1)
+    throw new ApiError(401, "challenge_race", "Reset challenge already consumed.");
+
+  const credential = await env.YINWYR_ACCOUNTS.prepare(
+    `SELECT a.admin_pub, d.service_p256_pub, d.is_revoked
+     FROM accounts a
+     JOIN devices d ON d.account_id = a.account_id
+     JOIN password_credentials p ON p.account_id = a.account_id
+     WHERE a.account_id = ? AND d.device_id = ? AND a.is_retired = 0`
+  ).bind(accountHex, deviceHex).first<{ admin_pub: ArrayBuffer; service_p256_pub: ArrayBuffer; is_revoked: number }>();
+
+  const nonce = new Uint8Array(challenge.nonce);
+  if (!credential || !await verifyP256Signature(new Uint8Array(credential.service_p256_pub),
+    encodeCbor(["yinwyr-alpha-password-reset-device-v1", nonce, binding]), deviceSig))
+    throw new ApiError(401, "invalid_authority", "Alpha device approval was not accepted.");
+  refuseRemovedDevice(credential);
+  await admit?.();
+
+  if (!await verifyMlDsa44(new Uint8Array(credential.admin_pub), adminSig,
+    encodeCbor(["yinwyr-alpha-password-reset-admin-v1", nonce, binding]),
+    "admin_verifier_unavailable", "Administrator verification is unavailable.")) {
+    await recordPasswordFailure(env, accountHex, nowSec);
+    throw new ApiError(401, "invalid_authority", "Alpha device approval was not accepted.");
+  }
+
+  const verifier = await passwordVerifier(passwordSalt, passwordIterations, passwordKey);
+  const activeDevice = `EXISTS (SELECT 1 FROM devices WHERE account_id=? AND device_id=? AND is_revoked=0)`;
+  const [updated] = await env.YINWYR_ACCOUNTS.batch([
+    env.YINWYR_ACCOUNTS.prepare(
+      `UPDATE password_credentials SET salt=?, iterations=?, verifier=?, updated_at=? WHERE account_id=? AND ${activeDevice}`
+    ).bind(passwordSalt, passwordIterations, verifier, nowSec, accountHex, accountHex, deviceHex),
+    env.YINWYR_ACCOUNTS.prepare(`DELETE FROM password_limits WHERE account_id=? AND ${activeDevice}`)
+      .bind(accountHex, accountHex, deviceHex),
+    env.YINWYR_ACCOUNTS.prepare(`DELETE FROM sessions WHERE account_id=? AND ${activeDevice}`)
+      .bind(accountHex, accountHex, deviceHex),
+  ]);
+  if ((updated?.meta?.changes ?? 0) !== 1)
+    throw new ApiError(401, "invalid_authority", "Alpha device approval was not accepted.");
+
   const resetDevices = await env.YINWYR_ACCOUNTS.prepare("SELECT device_id FROM devices WHERE account_id = ?")
     .bind(accountHex).all<{ device_id: string }>();
   await Promise.allSettled((resetDevices.results ?? []).map(device =>

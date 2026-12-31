@@ -63,6 +63,7 @@ internal sealed class PasswordInput : Grid
         {
             if (e.Property == TextBox.RevealPasswordProperty) UpdateRevealVisual();
         };
+        box.TextChanged += (_, _) => TextChanged?.Invoke();
         reveal.Click += (_, _) =>
         {
             if (box.IsFocused || box.Focus()) box.RevealPassword = !box.RevealPassword;
@@ -88,6 +89,8 @@ internal sealed class PasswordInput : Grid
             if (!box.IsFocused) box.PlaceholderText = value;
         }
     }
+
+    public event Action? TextChanged;
 
     public string Text
     {

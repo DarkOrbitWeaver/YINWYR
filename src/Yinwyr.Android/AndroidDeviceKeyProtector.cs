@@ -9,15 +9,16 @@ using CipherMode = Javax.Crypto.CipherMode;
 
 namespace Yinwyr.Android;
 
-// Non-user-auth Keystore key for normal and PIN modes. It is hardware-backed,
-// non-exportable and requires an unlocked device. Secure lock generates a saved
-// unlock key on demand and removes this device envelope. A compromised unlocked
-// OS session can still use this key.
-internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
+// Hardware-backed non-exportable Android Keystore AES key.
+// Default alias protects Normal/PIN convenience unlock (requires unlocked device).
+// Anti-cluster alias wraps inside Argon2id for High risk so copied files cannot be
+// brute-forced off-device; OS/fingerprint alone never opens a High risk vault.
+internal sealed class AndroidDeviceKeyProtector(
+    string keyAlias = "yinwyr_device_vault_v1",
+    bool requireUnlockedDevice = true) : IVaultKeyProtector
 {
     private const string AndroidKeyStore = "AndroidKeyStore";
     private const string Transformation = "AES/GCM/NoPadding";
-    private const string KeyAlias = "yinwyr_device_vault_v1";
     private const int KeyLength = 32;
     private const int NonceLength = 12;
     private const int TagLength = 16;
@@ -33,7 +34,7 @@ internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
 #endif
         try
         {
-            var key = GetOrCreateKey(out var level, create: true);
+            var key = GetOrCreateKey(keyAlias, requireUnlockedDevice, out var level, create: true);
             if (key is null || level is not (KeyProtectionKind.AndroidStrongBoxKeystore or KeyProtectionKind.AndroidTeeKeystore))
             {
                 return new PlatformQualificationReport(
@@ -67,7 +68,7 @@ internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
         if (secretKey.Length != KeyLength) throw new ArgumentException("Expected a 256-bit vault key.", nameof(secretKey));
         if (purposeContext.Length is < 1 or > 256) throw new ArgumentException("Invalid key purpose.", nameof(purposeContext));
 
-        using var key = GetOrCreateKey(out _, create: true)
+        using var key = GetOrCreateKey(keyAlias, requireUnlockedDevice, out _, create: true)
             ?? throw new CryptographicException("Android convenience key is unavailable.");
         using var cipher = Cipher.GetInstance(Transformation)!;
         byte[] plaintext = secretKey.ToArray();
@@ -103,7 +104,7 @@ internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
         if (purposeContext.Length is < 1 or > 256)
             throw new CryptographicException("Invalid key purpose.");
 
-        using var key = GetOrCreateKey(out _, create: false)
+        using var key = GetOrCreateKey(keyAlias, requireUnlockedDevice, out _, create: false)
             ?? throw new CryptographicException("Android convenience key is unavailable.");
         using var cipher = Cipher.GetInstance(Transformation)!;
         byte[]? opened = null;
@@ -135,35 +136,38 @@ internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
     public Task DestroyAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        try
+        lock (KeyGate)
         {
-            using var store = KeyStore.GetInstance(AndroidKeyStore)!;
-            store.Load(null);
-            if (store.ContainsAlias(KeyAlias)) store.DeleteEntry(KeyAlias);
-        }
-        catch (Java.Lang.Exception ex)
-        {
-            throw new CryptographicException("Android convenience key could not be removed.", ex);
+            try
+            {
+                using var store = KeyStore.GetInstance(AndroidKeyStore)!;
+                store.Load(null);
+                if (store.ContainsAlias(keyAlias)) store.DeleteEntry(keyAlias);
+            }
+            catch (Java.Lang.Exception ex)
+            {
+                throw new CryptographicException("Android key could not be removed.", ex);
+            }
         }
         return Task.CompletedTask;
     }
     private static readonly object KeyGate = new();
 
-    private static IKey? GetOrCreateKey(out KeyProtectionKind level, bool create)
+    private static IKey? GetOrCreateKey(string alias, bool unlockedRequired, out KeyProtectionKind level, bool create)
     {
-        lock (KeyGate) return GetOrCreateKeyLocked(out level, create);
+        lock (KeyGate) return GetOrCreateKeyLocked(alias, unlockedRequired, out level, create);
     }
 
-    private static IKey? GetOrCreateKeyLocked(out KeyProtectionKind level, bool create)
+    private static IKey? GetOrCreateKeyLocked(string alias, bool unlockedRequired, out KeyProtectionKind level, bool create)
     {
         level = KeyProtectionKind.Unsupported;
         using var store = KeyStore.GetInstance(AndroidKeyStore)!;
         store.Load(null);
-        IKey? key = store.GetKey(KeyAlias, null);
+        IKey? key = store.GetKey(alias, null);
         if (key is null && create)
         {
-            try { key = Generate(strongBox: true); }
-            catch (StrongBoxUnavailableException) { key = Generate(strongBox: false); }
+            try { key = Generate(alias, unlockedRequired, strongBox: true); }
+            catch (StrongBoxUnavailableException) { key = Generate(alias, unlockedRequired, strongBox: false); }
             if (key is not null) store.Load(null);
         }
         if (key is null) return null;
@@ -173,7 +177,7 @@ internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
         using var info = (KeyInfo)factory.GetKeySpec(secretKey, Java.Lang.Class.FromType(typeof(KeyInfo)))!;
         if (info.IsUserAuthenticationRequired || info.KeySize != 256)
         {
-            if (create) DeleteKey();
+            if (create) DeleteKey(alias);
             return null;
         }
         level = (KeyStoreSecurityLevel)info.SecurityLevel switch
@@ -184,36 +188,36 @@ internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
         };
         if (level == KeyProtectionKind.Unsupported)
         {
-            if (create) DeleteKey();
+            if (create) DeleteKey(alias);
             return null;
         }
         return key;
     }
 
-    private static ISecretKey Generate(bool strongBox)
+    private static ISecretKey Generate(string alias, bool unlockedRequired, bool strongBox)
     {
         using var generator = KeyGenerator.GetInstance(KeyProperties.KeyAlgorithmAes, AndroidKeyStore)!;
-        var builder = new KeyGenParameterSpec.Builder(KeyAlias, KeyStorePurpose.Encrypt | KeyStorePurpose.Decrypt)
+        var builder = new KeyGenParameterSpec.Builder(alias, KeyStorePurpose.Encrypt | KeyStorePurpose.Decrypt)
             .SetBlockModes(KeyProperties.BlockModeGcm)
             .SetEncryptionPaddings(KeyProperties.EncryptionPaddingNone)
             .SetKeySize(256)
-            .SetUnlockedDeviceRequired(true)
+            .SetUnlockedDeviceRequired(unlockedRequired)
             .SetIsStrongBoxBacked(strongBox);
         generator.Init(builder.Build());
-        return generator.GenerateKey() ?? throw new CryptographicException("Android convenience key generation failed.");
+        return generator.GenerateKey() ?? throw new CryptographicException("Android key generation failed.");
     }
 
-    private static void DeleteKey()
+    private static void DeleteKey(string alias)
     {
         try
         {
             using var store = KeyStore.GetInstance(AndroidKeyStore)!;
             store.Load(null);
-            if (store.ContainsAlias(KeyAlias)) store.DeleteEntry(KeyAlias);
+            if (store.ContainsAlias(alias)) store.DeleteEntry(alias);
         }
         catch (Exception ex) when (ex is Java.Lang.Exception or CryptographicException)
         {
-            global::Android.Util.Log.Warn("Yinwyr", "Could not remove an unusable convenience key.");
+            global::Android.Util.Log.Warn("Yinwyr", "Could not remove an unusable Android key.");
         }
     }
 }

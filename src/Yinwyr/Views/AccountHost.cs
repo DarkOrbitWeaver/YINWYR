@@ -53,6 +53,7 @@ public sealed partial class AccountHost : UserControl
     private readonly Action<bool, bool>? saveDesktopBehavior;
     private readonly IBackgroundDelivery? backgroundDelivery;
     private readonly Func<IVaultKeyProtector?>? deviceKeyProtector;
+    private readonly Func<IVaultKeyProtector?>? antiClusterKeyProtector;
     private readonly Func<bool>? isForeground;
     private readonly Func<bool, bool>? applyScreenProtection;
     private readonly Func<string, AttachmentKind, byte[], CancellationToken, Func<bool>?, AttachmentExportGate?, Task<string?>>? androidGallerySave;
@@ -64,6 +65,8 @@ public sealed partial class AccountHost : UserControl
     private readonly IVideoPlaybackHost? videoPlaybackHost;
     private readonly Func<CancellationToken, Task<string?>>? scanQrCamera;
     private IVaultKeyProtector? deviceProtectorInstance;
+    private IVaultKeyProtector? antiClusterProtectorInstance;
+    private bool antiClusterChecked;
     private AppLockMode lockMode = AppLockMode.Normal;
     private PinLockView? pinLockView;
     private bool pinLocked;
@@ -139,7 +142,8 @@ public sealed partial class AccountHost : UserControl
         Action<bool, bool>? saveDesktopBehavior = null,
         string? attachmentOpenDirectory = null,
         Func<string, string, string, bool>? openAttachmentFile = null,
-        Action<string>? revokeAttachmentOpen = null
+        Action<string>? revokeAttachmentOpen = null,
+        Func<IVaultKeyProtector?>? antiClusterKeyProtector = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -159,6 +163,7 @@ public sealed partial class AccountHost : UserControl
         this.saveDesktopBehavior = saveDesktopBehavior;
         this.backgroundDelivery = backgroundDelivery;
         this.deviceKeyProtector = deviceKeyProtector;
+        this.antiClusterKeyProtector = antiClusterKeyProtector;
         this.isForeground = isForeground;
         this.applyScreenProtection = applyScreenProtection;
         this.androidGallerySave = androidGallerySave;
@@ -228,13 +233,24 @@ public sealed partial class AccountHost : UserControl
 
     private void Touch() => lastInput = Environment.TickCount64;
 
+    private IVaultKeyProtector? AntiClusterProtector()
+    {
+        if (antiClusterChecked) return antiClusterProtectorInstance;
+        antiClusterChecked = true;
+        var candidate = antiClusterKeyProtector?.Invoke();
+        if (candidate is not null && candidate.ProbeQualification().CanProtectDeviceLocalKeys)
+            antiClusterProtectorInstance = candidate;
+        return antiClusterProtectorInstance;
+    }
+
     private IVaultKeyProtector Protector(string purpose) =>
 #if DEBUG
         debugHooks?.OverrideProtector?.Invoke(purpose) ??
 #endif
         new PassphraseVaultKeyProtector(
             ct => RequestPassphraseAsync(purpose, ct),
-            ConfirmNewPassphraseAsync);
+            ConfirmNewPassphraseAsync,
+            hardwareProtector: AntiClusterProtector());
 
     private IVaultKeyProtector? DeviceProtector()
     {
@@ -650,10 +666,31 @@ public sealed partial class AccountHost : UserControl
         {
             ClearLinkPage();
             var password = new PasswordInput("Password", AccountPassword.MaxLength, "Password", "password", showLabel: true);
+            var strength = Note("");
+            strength.FontSize = 13;
+            strength.IsVisible = false;
             var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password confirmation", showLabel: true);
             var error = ErrorNote();
             var next = Primary("Continue");
             var back = Link("Back");
+
+            void UpdateStrength()
+            {
+                string current = password.Text;
+                if (string.IsNullOrEmpty(current))
+                {
+                    strength.IsVisible = false;
+                    return;
+                }
+                strength.IsVisible = true;
+                (strength.Text, strength.Foreground) = AccountPassword.EstimateStrength(current) switch
+                {
+                    PasswordStrength.Strong => ("Strong password", Palette.Primary),
+                    PasswordStrength.Good => ("Good — longer is even safer", Palette.Secondary),
+                    _ => ("Weak — try 4+ random words", Palette.WarningText)
+                };
+            }
+            password.TextChanged += UpdateStrength;
 
             void Next()
             {
@@ -694,8 +731,8 @@ public sealed partial class AccountHost : UserControl
             password.OnKeyDown(Key.Enter, confirm.FocusInput);
             confirm.OnKeyDown(Key.Enter, Next);
 
-            Content = Page("Set a password", "Step 2 of 3 · Protects your account on this device.",
-                password, confirm, error, next, back);
+            Content = Page("Set a password", "Step 2 of 3 · One password protects your account.",
+                password, strength, confirm, error, next, back);
             Touch();
             FocusEntryPage(password.FocusInput);
         }
@@ -730,6 +767,7 @@ public sealed partial class AccountHost : UserControl
             Grid.SetColumn(shuffle, 1);
             nameRow.Children.Add(shuffle);
 
+            var saveRecovery = ConfirmCheck("Create optional recovery key");
             var error = ErrorNote();
             var create = Primary("Create account");
             bool highRiskAvailable = Store().CanCreateExternalUnlock;
@@ -841,7 +879,8 @@ public sealed partial class AccountHost : UserControl
                 savedDisplayName = "";
                 name.Text = "";
                 ClearLinkPage();
-                Begin(ct => EnrollAsync(handleValue, displayName, secret, nameEdited, restricted, ct));
+                bool wantsRecovery = saveRecovery.IsChecked == true;
+                Begin(ct => EnrollAsync(handleValue, displayName, secret, nameEdited, restricted, wantsRecovery, ct));
             }
 
             clearLinkPage = () => { wolves.Dispose(); name.Text = ""; ClearSecrets(); };
@@ -859,7 +898,7 @@ public sealed partial class AccountHost : UserControl
             name.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Submit(); e.Handled = true; } };
 
             Content = Page("Name and privacy", "Step 3 of 3",
-                nameRow, choices, error, create, back);
+                nameRow, choices, saveRecovery, error, create, back);
             Touch();
             FocusEntryPage(() => { name.Focus(); name.SelectAll(); });
         }
@@ -950,6 +989,11 @@ public sealed partial class AccountHost : UserControl
         {
             if (fence.IsStillValid(generation))
             {
+                if (lockMode == AppLockMode.RequireUnlockKey)
+                {
+                    await WipeRevokedHighRiskDeviceAsync();
+                    return;
+                }
                 deviceRemoved = true;
                 shell?.SetDeviceRemoved(true);
                 UpdateServiceAccess();
@@ -1004,11 +1048,69 @@ public sealed partial class AccountHost : UserControl
         }
     }
 
+    private void SetProgressStep(string step) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!stopped && !stopping && locking is null)
+                Content = Page(step, "", Progress(), LinkCancel());
+        });
+
+    private async Task WipeRevokedHighRiskDeviceAsync()
+    {
+        StopLockedWake();
+        suppressAutoOpen = true;
+        ClearPendingDocumentSelection();
+        notifications?.ClearAll();
+        _ = ClearOwnedSensitiveClipboardAsync();
+        if (activeCall is not null || incomingCall is not null) _ = BeginCallShutdownAsync(notifyServer: false);
+        Content = Page("Removing device data", "", Progress());
+        try { await DisposeWorkspaceAsync(); }
+        catch (Exception ex) when (IsEraseCleanupFailure(ex)) { }
+        try
+        {
+            if (AntiClusterProtector() is { } antiCluster)
+                await antiCluster.DestroyAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException) { }
+        await DestroyLocalAppArtifactsAsync(Store());
+        lockMode = AppLockMode.Normal;
+        deviceRemoved = false;
+        signInNeeded = false;
+        ShowEntry("This device was removed and erased.", allowAutoOpen: false);
+    }
+
     private async Task SignInAsync(string username, string password, CancellationToken ct)
     {
         var store = Store();
         if (!await CanOpenLocalAsync(store, ct)) throw new CryptographicException("Sign-in is unavailable.");
-        EncryptedVault opened = await OpenExistingVaultAsync(store, ct);
+        SetProgressStep("Protecting your password…");
+        bool hasDeviceUnlock = await Task.Run(() => store.CanUseDeviceUnlock, ct);
+        EncryptedVault opened;
+        if (hasDeviceUnlock)
+        {
+            try { opened = await Task.Run(() => store.OpenDeviceAsync(ct), ct); }
+            catch (InvalidDataException) when (store.HasExternalUnlock)
+            {
+                var onePasswordStore = new ProtectedVault(directory,
+                    new PassphraseVaultKeyProtector(_ => Task.FromResult(password), hardwareProtector: AntiClusterProtector()),
+                    DeviceProtector());
+                opened = await onePasswordStore.OpenAsync(ct);
+            }
+        }
+        else
+        {
+            var singleStore = new ProtectedVault(directory,
+                new PassphraseVaultKeyProtector(_ => Task.FromResult(password), hardwareProtector: AntiClusterProtector()),
+                DeviceProtector());
+#if DEBUG
+            if (debugHooks?.OverrideProtector?.Invoke("vault") is not null)
+                opened = await store.OpenAsync(ct);
+            else
+                opened = await singleStore.OpenAsync(ct);
+#else
+            opened = await singleStore.OpenAsync(ct);
+#endif
+        }
         vault = opened;
         ct.ThrowIfCancellationRequested();
         string? savedHandle = vault.ReadAccountHandle();
@@ -1023,11 +1125,13 @@ public sealed partial class AccountHost : UserControl
         {
             throw new UnauthorizedAccessException("Incorrect password.");
         }
+        SetProgressStep("Checking your Alpha device…");
         lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
         if (!await lifecycle.SignInAsync(password, ct))
             throw new UnauthorizedAccessException(usernameProvided ? "Incorrect username or password." : "Incorrect password.");
         ct.ThrowIfCancellationRequested();
         store.SetSignedOut(false);
+        SetProgressStep("Opening your encrypted chats…");
         await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
     }
 
@@ -1150,95 +1254,88 @@ public sealed partial class AccountHost : UserControl
             UnauthorizedAccessException or HttpRequestException or ArgumentException or InvalidDataException or
             Microsoft.Data.Sqlite.SqliteException;
 
-    private async Task EnrollAsync(string handle, string name, string password, bool nameEdited, bool restrictActivity, CancellationToken ct)
+    private async Task EnrollAsync(string handle, string name, string password, bool nameEdited, bool restrictActivity,
+        bool createRecoveryKey, CancellationToken ct)
     {
         if (!CanEnroll() || origin is null) throw new CryptographicException("Enrollment is unavailable.");
         var store = Store();
         if (restrictActivity && !store.CanCreateExternalUnlock)
             throw new EntryException("High risk setup is unavailable.");
 
-        string? signupPassphrase = null;
         IVaultKeyProtector? signupAdminProtector = null;
-        bool usePassphraseOverride = false;
+        bool useOverride = false;
 #if DEBUG
-        usePassphraseOverride = debugHooks?.OverrideProtector?.Invoke("vault") is not null ||
+        useOverride = debugHooks?.OverrideProtector?.Invoke("vault") is not null ||
             debugHooks?.OverrideProtector?.Invoke("administrator") is not null;
 #endif
-        try
+        SetProgressStep("Protecting your password…");
+        if (restrictActivity && !useOverride)
         {
-            if (restrictActivity && !usePassphraseOverride)
-            {
-                if (vault is null)
-                {
-                    signupPassphrase = await ConfirmNewPassphraseAsync(ct);
-                    var vaultProtector = new PassphraseVaultKeyProtector(
-                        _ => Task.FromResult(signupPassphrase),
-                        _ => Task.FromResult(signupPassphrase));
-                    store = new ProtectedVault(directory, vaultProtector, DeviceProtector());
-                }
-                else
-                {
-                    signupPassphrase = await PromptForPassphraseAsync("Confirm vault passphrase",
-                        "Enter your vault passphrase to finish setting up this account.", ct);
-                    var verifyProtector = new PassphraseVaultKeyProtector(_ => Task.FromResult(signupPassphrase));
-                    await new ProtectedVault(directory, verifyProtector, DeviceProtector()).VerifyUnlockAsync(vault, ct);
-                }
-                signupAdminProtector = new PassphraseVaultKeyProtector(
-                    _ => Task.FromResult(signupPassphrase),
-                    _ => Task.FromResult(signupPassphrase));
-            }
-            if (vault is null)
-            {
-                vault = restrictActivity
-                    ? await store.CreateWithRequiredUnlockKeyAsync(ct)
-                    : await store.CreateAsync(ct, enableDeviceUnlock: store.CanCreateDeviceUnlock);
-            }
-            ct.ThrowIfCancellationRequested();
-            if (vault.HasAccount()) throw new InvalidOperationException("Account already exists.");
-            if (vault.HasPendingDeviceLink()) throw new InvalidOperationException("Device linking is pending.");
-            bool requiresUnlockKey = vault.ReadPrivacyPreferences().LockMode == AppLockMode.RequireUnlockKey;
-            if (restrictActivity != requiresUnlockKey || (restrictActivity && store.HasDeviceUnlock))
-                throw new EntryException("Choose the same privacy option to finish setting up this device.");
-            vault.SetEnrollmentPrivacy(restrictActivity);
-            lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
-            string label = OperatingSystem.IsAndroid() ? "Android" : "Windows";
-            var adminProtector = signupAdminProtector ?? AdminProtector();
-            try { await lifecycle.RegisterAsync(handle, name, label, password, adminProtector, ConfirmRecoveryAsync, ct); }
-            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (CanEnroll() && !vault.HasAccount() && !vault.HasPendingDeviceLink())
-                    ShowEnrollment(handle, name, nameEdited, retryTakenHandle: true, restrictActivity: restrictActivity);
-                else
-                    await ReturnToEntryAsync("Couldn't finish creating the account.");
-                return;
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                if (vault.HasAccount() && vault.LoadEnrollment() is { IsConfirmed: false })
-                {
-                    entrySignInActionLabel = "Finish creating account";
-                    throw new EntryException("Account creation couldn't be confirmed. Enter your password to finish setting up this account on this device.");
-                }
-                throw;
-            }
-            catch (Exception ex) when (ex is HttpRequestException or IOException)
-            {
-                if (vault.HasAccount() && vault.LoadEnrollment() is { IsConfirmed: false })
-                {
-                    entrySignInActionLabel = "Finish creating account";
-                    throw new EntryException("Account creation couldn't be confirmed. Enter your password to finish setting up this account on this device.");
-                }
-                throw;
-            }
-            ct.ThrowIfCancellationRequested();
-            Store().SetSignedOut(false);
-            await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
+            var antiCluster = AntiClusterProtector();
+            var onePasswordProtector = new PassphraseVaultKeyProtector(
+                _ => Task.FromResult(password),
+                _ => Task.FromResult(password),
+                hardwareProtector: antiCluster);
+            store = new ProtectedVault(directory, onePasswordProtector, DeviceProtector());
+            if (vault is not null)
+                await store.VerifyUnlockAsync(vault, ct);
+            signupAdminProtector = new PassphraseVaultKeyProtector(
+                _ => Task.FromResult(password),
+                _ => Task.FromResult(password),
+                hardwareProtector: antiCluster);
         }
-        finally
+        if (vault is null)
         {
-            signupPassphrase = null;
+            vault = restrictActivity
+                ? await store.CreateWithRequiredUnlockKeyAsync(ct)
+                : await store.CreateAsync(ct, enableDeviceUnlock: store.CanCreateDeviceUnlock);
         }
+        ct.ThrowIfCancellationRequested();
+        if (vault.HasAccount()) throw new InvalidOperationException("Account already exists.");
+        if (vault.HasPendingDeviceLink()) throw new InvalidOperationException("Device linking is pending.");
+        bool requiresUnlockKey = vault.ReadPrivacyPreferences().LockMode == AppLockMode.RequireUnlockKey;
+        if (restrictActivity != requiresUnlockKey || (restrictActivity && store.HasDeviceUnlock))
+            throw new EntryException("Choose the same privacy option to finish setting up this device.");
+        vault.SetEnrollmentPrivacy(restrictActivity);
+        lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+        string label = OperatingSystem.IsAndroid() ? "Android" : "Windows";
+        var adminProtector = signupAdminProtector ?? AdminProtector();
+        Func<string, CancellationToken, Task<bool>> confirmRecovery = createRecoveryKey
+            ? ConfirmRecoveryAsync
+            : (_, _) => Task.FromResult(true);
+        SetProgressStep("Setting up your Alpha device…");
+        try { await lifecycle.RegisterAsync(handle, name, label, password, adminProtector, confirmRecovery, ct); }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (CanEnroll() && !vault.HasAccount() && !vault.HasPendingDeviceLink())
+                ShowEnrollment(handle, name, nameEdited, retryTakenHandle: true, restrictActivity: restrictActivity);
+            else
+                await ReturnToEntryAsync("Couldn't finish creating the account.");
+            return;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            if (vault.HasAccount() && vault.LoadEnrollment() is { IsConfirmed: false })
+            {
+                entrySignInActionLabel = "Finish creating account";
+                throw new EntryException("Account creation couldn't be confirmed. Enter your password to finish setting up this account on this device.");
+            }
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        {
+            if (vault.HasAccount() && vault.LoadEnrollment() is { IsConfirmed: false })
+            {
+                entrySignInActionLabel = "Finish creating account";
+                throw new EntryException("Account creation couldn't be confirmed. Enter your password to finish setting up this account on this device.");
+            }
+            throw;
+        }
+        ct.ThrowIfCancellationRequested();
+        Store().SetSignedOut(false);
+        SetProgressStep("Opening your encrypted chats…");
+        await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
     }
     private Task<bool> CanOpenLocalAsync(ProtectedVault store, CancellationToken ct)
     {
@@ -2187,7 +2284,7 @@ public sealed partial class AccountHost : UserControl
     private Task<string> RequestPassphraseAsync(string purpose, CancellationToken ct) =>
         PromptForPassphraseAsync(
             purpose == "vault" ? "Unlock" : "Confirm account change",
-            purpose == "vault" ? "Enter your vault passphrase." : "Enter your vault passphrase to continue.",
+            purpose == "vault" ? "Enter your password." : "Enter your password to continue.",
             ct);
 
     private Task<string> ConfirmNewPassphraseAsync(CancellationToken ct) =>
@@ -2200,13 +2297,13 @@ public sealed partial class AccountHost : UserControl
             throw new OperationCanceledException();
 
         var result = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var first = new PasswordInput("Vault passphrase", AccountPassword.MaxLength, "Vault passphrase", "vault passphrase", showLabel: true);
-        var confirm = new PasswordInput("Confirm passphrase", AccountPassword.MaxLength, "Confirm passphrase", "passphrase confirmation", showLabel: true);
+        var first = new PasswordInput("Password", AccountPassword.MaxLength, "Password", "password", showLabel: true);
+        var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password confirmation", showLabel: true);
         var error = ErrorNote();
         var submit = Primary("Continue");
         var cancel = Link("Cancel");
-        var panel = Page("Create vault passphrase",
-            "Used to unlock chats and approve device changes on this device. Fingerprint stays off.",
+        var panel = Page("Set password",
+            "Used to unlock chats and approve device changes. Fingerprint stays off.",
             first, confirm, error, submit, cancel);
 
         void ClearInputs()
@@ -2279,7 +2376,7 @@ public sealed partial class AccountHost : UserControl
             throw new OperationCanceledException();
 
         var result = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var input = new PasswordInput("Vault passphrase", AccountPassword.MaxLength, "Vault passphrase", "vault passphrase", showLabel: true);
+        var input = new PasswordInput("Password", AccountPassword.MaxLength, "Password", "password", showLabel: true);
         var error = ErrorNote();
         var submit = Primary("Continue");
         var cancel = Link("Cancel");
@@ -2307,7 +2404,7 @@ public sealed partial class AccountHost : UserControl
             input.Clear();
             if (!AccountPassword.Validate(value).IsValid)
             {
-                error.Text = "Incorrect vault passphrase.";
+                error.Text = "Incorrect password.";
                 input.FocusInput();
                 return;
             }

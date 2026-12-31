@@ -176,27 +176,40 @@ public sealed class ExternalSecretVaultKeyProtector(
 }
 
 // High risk vault and internal administrator key protector using one user-chosen
-// passphrase. Never calls OS keystore, DPAPI or biometric unlock.
+// password with memory-hard Argon2id (YVP2). When hardwareProtector is supplied,
+// it adds a non-exportable device-bound inner wrap to block offline GPU cloning
+// without ever allowing OS unlock or fingerprints to open the vault alone.
+// Still opens legacy YVP1 (PBKDF2) envelopes for existing local vaults.
 public sealed class PassphraseVaultKeyProtector(
     Func<CancellationToken, Task<string>> requestPassphrase,
-    Func<CancellationToken, Task<string>>? confirmNewPassphrase = null) : IVaultKeyProtector
+    Func<CancellationToken, Task<string>>? confirmNewPassphrase = null,
+    IVaultKeyProtector? hardwareProtector = null,
+    Argon2idSettings? settings = null) : IVaultKeyProtector
 {
     private const int KeyLength = 32;
     private const int SaltLength = 32;
     private const int NonceLength = 12;
     private const int TagLength = 16;
-    private const int HeaderLength = 4 + 1 + 4 + SaltLength + NonceLength;
+    private const int V1HeaderLength = 4 + 1 + 4 + SaltLength + NonceLength;
+    private const int V2HeaderLength = 4 + 1 + 1 + 4 + 1 + 1 + SaltLength + NonceLength;
     private const int MaxInnerLength = 4096;
-    private const int MinIterations = AccountPassword.KdfIterations;
-    private const int MaxIterations = 5_000_000;
-    private const byte FormatVersion = 1;
+    private const int MinV1Iterations = AccountPassword.KdfIterations;
+    private const int MaxV1Iterations = 5_000_000;
+    private const byte ModePasswordOnly = 1;
+    private const byte ModePasswordAndHardware = 2;
+    private static ReadOnlySpan<byte> VaultDomain => "yinwyr-vault-v2"u8;
 
     public PlatformQualificationReport ProbeQualification() => new(
         KeyProtectionKind.Passphrase,
+        hardwareProtector is not null,
         false,
-        false,
-        "User-chosen vault passphrase (PBKDF2-HMAC-SHA256 + AES-256-GCM).",
+        hardwareProtector is null
+            ? "User password with Argon2id + AES-256-GCM."
+            : "User password with Argon2id + non-exportable device anti-cluster key.",
         IsPassphraseProtectionQualified: true);
+
+    public Task DestroyAsync(CancellationToken ct = default) =>
+        hardwareProtector?.DestroyAsync(ct) ?? Task.CompletedTask;
 
     public async Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct)
     {
@@ -204,72 +217,171 @@ public sealed class PassphraseVaultKeyProtector(
         if (secretKey.Length is < 1 or > MaxInnerLength || purposeContext.Length is < 1 or > 256)
             throw new ArgumentException("Invalid protected key or purpose.");
         if (confirmNewPassphrase is null)
-            throw new CryptographicException("New vault protection requires choosing a passphrase.");
+            throw new CryptographicException("New vault protection requires a password.");
+
+        Argon2idSettings chosen = settings ?? Argon2idSettings.DefaultForPlatform();
+        if (!chosen.IsSupported)
+            throw new CryptographicException("Unsupported Argon2id settings.");
 
         string passphrase = await confirmNewPassphrase(ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         AccountPasswordCheck check = AccountPassword.Validate(passphrase);
         if (!check.IsValid)
-            throw new CryptographicException(check.ErrorMessage ?? "Choose a longer passphrase.");
+            throw new CryptographicException(check.ErrorMessage ?? "Use at least 8 characters.");
 
-        byte[] envelope = new byte[HeaderLength + secretKey.Length + TagLength];
+        byte mode = hardwareProtector is null ? ModePasswordOnly : ModePasswordAndHardware;
+        byte[]? inner = null;
         byte[] derived = new byte[KeyLength];
+        byte[]? envelope = null;
         bool ok = false;
         try
         {
-            "YVP1"u8.CopyTo(envelope);
-            envelope[4] = FormatVersion;
-            BinaryPrimitives.WriteUInt32BigEndian(envelope.AsSpan(5, 4), MinIterations);
-            RandomNumberGenerator.Fill(envelope.AsSpan(9, SaltLength + NonceLength));
-            DeriveKey(passphrase, envelope.AsSpan(9, SaltLength), MinIterations, derived);
+            inner = hardwareProtector is null
+                ? secretKey.ToArray()
+                : await hardwareProtector.WrapAsync(secretKey, purposeContext, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (inner.Length is < 1 or > MaxInnerLength)
+                throw new CryptographicException("Invalid inner vault envelope.");
+
+            envelope = new byte[V2HeaderLength + inner.Length + TagLength];
+            "YVP2"u8.CopyTo(envelope);
+            envelope[4] = 2;
+            envelope[5] = mode;
+            BinaryPrimitives.WriteUInt32BigEndian(envelope.AsSpan(6, 4), (uint)chosen.MemoryKiB);
+            envelope[10] = (byte)chosen.Iterations;
+            envelope[11] = (byte)chosen.Parallelism;
+            RandomNumberGenerator.Fill(envelope.AsSpan(12, SaltLength + NonceLength));
+
+            byte[] domain = [.. VaultDomain, mode, .. purposeContext];
+            await Task.Run(() => AccountPassword.DeriveArgon2id(
+                passphrase, envelope.AsSpan(12, SaltLength), domain, chosen, derived), ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+
             using var aes = new AesGcm(derived, TagLength);
-            aes.Encrypt(envelope.AsSpan(9 + SaltLength, NonceLength), secretKey,
-                envelope.AsSpan(HeaderLength, secretKey.Length), envelope.AsSpan(^TagLength),
-                AssociatedData(envelope, purposeContext));
+            aes.Encrypt(envelope.AsSpan(12 + SaltLength, NonceLength), inner,
+                envelope.AsSpan(V2HeaderLength, inner.Length), envelope.AsSpan(^TagLength),
+                AssociatedData(envelope, V2HeaderLength, purposeContext));
             ok = true;
             return envelope;
         }
         finally
         {
             CryptographicOperations.ZeroMemory(derived);
-            if (!ok) CryptographicOperations.ZeroMemory(envelope);
+            if (inner is not null) CryptographicOperations.ZeroMemory(inner);
+            if (!ok && envelope is not null) CryptographicOperations.ZeroMemory(envelope);
         }
     }
 
     public async Task<byte[]> UnwrapAsync(byte[] wrappedBlob, byte[] purposeContext, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (purposeContext.Length is < 1 or > 256 ||
-            wrappedBlob.Length is <= HeaderLength + TagLength or > HeaderLength + MaxInnerLength + TagLength ||
-            !wrappedBlob.AsSpan(0, 4).SequenceEqual("YVP1"u8) || wrappedBlob[4] != FormatVersion)
+        if (purposeContext.Length is < 1 or > 256 || wrappedBlob.Length < 10)
             throw new CryptographicException("Invalid or incompatible vault envelope.");
 
-        uint iterations = BinaryPrimitives.ReadUInt32BigEndian(wrappedBlob.AsSpan(5, 4));
-        if (iterations is < MinIterations or > MaxIterations)
+        if (wrappedBlob.AsSpan(0, 4).SequenceEqual("YVP2"u8))
+            return await UnwrapV2Async(wrappedBlob, purposeContext, ct).ConfigureAwait(false);
+        if (wrappedBlob.AsSpan(0, 4).SequenceEqual("YVP1"u8))
+            return await UnwrapV1Async(wrappedBlob, purposeContext, ct).ConfigureAwait(false);
+
+        throw new CryptographicException("Invalid or incompatible vault envelope.");
+    }
+
+    private async Task<byte[]> UnwrapV2Async(byte[] wrappedBlob, byte[] purposeContext, CancellationToken ct)
+    {
+        if (wrappedBlob.Length is <= V2HeaderLength + TagLength or > V2HeaderLength + MaxInnerLength + TagLength ||
+            wrappedBlob[4] != 2)
+            throw new CryptographicException("Invalid or incompatible vault envelope.");
+
+        byte mode = wrappedBlob[5];
+        if (mode is not (ModePasswordOnly or ModePasswordAndHardware))
+            throw new CryptographicException("Unsupported vault envelope mode.");
+        if (mode == ModePasswordAndHardware && hardwareProtector is null)
+            throw new CryptographicException("This vault requires its original device hardware key.");
+        if (mode == ModePasswordOnly && hardwareProtector is not null)
+            throw new CryptographicException("Vault protection mode does not match this device.");
+
+        var chosen = new Argon2idSettings(
+            MemoryKiB: (int)BinaryPrimitives.ReadUInt32BigEndian(wrappedBlob.AsSpan(6, 4)),
+            Iterations: wrappedBlob[10],
+            Parallelism: wrappedBlob[11]);
+        if (!chosen.IsSupported)
             throw new CryptographicException("Unsupported vault key settings.");
 
         string passphrase = await requestPassphrase(ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if (!AccountPassword.Validate(passphrase).IsValid)
-            throw new CryptographicException("Incorrect vault passphrase.");
+            throw new CryptographicException("Incorrect password.");
 
         byte[] derived = new byte[KeyLength];
-        byte[] plaintext = new byte[wrappedBlob.Length - HeaderLength - TagLength];
+        byte[] inner = new byte[wrappedBlob.Length - V2HeaderLength - TagLength];
+        byte[]? opened = null;
         bool ok = false;
         try
         {
-            DeriveKey(passphrase, wrappedBlob.AsSpan(9, SaltLength), (int)iterations, derived);
+            byte[] domain = [.. VaultDomain, mode, .. purposeContext];
+            await Task.Run(() => AccountPassword.DeriveArgon2id(
+                passphrase, wrappedBlob.AsSpan(12, SaltLength), domain, chosen, derived), ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+
+            using var aes = new AesGcm(derived, TagLength);
+            aes.Decrypt(wrappedBlob.AsSpan(12 + SaltLength, NonceLength),
+                wrappedBlob.AsSpan(V2HeaderLength, inner.Length), wrappedBlob.AsSpan(^TagLength),
+                inner, AssociatedData(wrappedBlob, V2HeaderLength, purposeContext));
+            ct.ThrowIfCancellationRequested();
+
+            opened = mode == ModePasswordOnly
+                ? inner.ToArray()
+                : await hardwareProtector!.UnwrapAsync(inner, purposeContext, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            ok = true;
+            return opened;
+        }
+        catch (AuthenticationTagMismatchException ex)
+        {
+            throw new CryptographicException("Incorrect password.", ex);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(derived);
+            CryptographicOperations.ZeroMemory(inner);
+            if (!ok && opened is not null) CryptographicOperations.ZeroMemory(opened);
+        }
+    }
+
+    private async Task<byte[]> UnwrapV1Async(byte[] wrappedBlob, byte[] purposeContext, CancellationToken ct)
+    {
+        if (hardwareProtector is not null)
+            throw new CryptographicException("Vault protection mode does not match this device.");
+        if (wrappedBlob.Length is <= V1HeaderLength + TagLength or > V1HeaderLength + MaxInnerLength + TagLength ||
+            wrappedBlob[4] != 1)
+            throw new CryptographicException("Invalid or incompatible vault envelope.");
+
+        uint iterations = BinaryPrimitives.ReadUInt32BigEndian(wrappedBlob.AsSpan(5, 4));
+        if (iterations is < MinV1Iterations or > MaxV1Iterations)
+            throw new CryptographicException("Unsupported vault key settings.");
+
+        string passphrase = await requestPassphrase(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (!AccountPassword.Validate(passphrase).IsValid)
+            throw new CryptographicException("Incorrect password.");
+
+        byte[] derived = new byte[KeyLength];
+        byte[] plaintext = new byte[wrappedBlob.Length - V1HeaderLength - TagLength];
+        bool ok = false;
+        try
+        {
+            DeriveV1Key(passphrase, wrappedBlob.AsSpan(9, SaltLength), (int)iterations, derived);
             using var aes = new AesGcm(derived, TagLength);
             aes.Decrypt(wrappedBlob.AsSpan(9 + SaltLength, NonceLength),
-                wrappedBlob.AsSpan(HeaderLength, plaintext.Length), wrappedBlob.AsSpan(^TagLength),
-                plaintext, AssociatedData(wrappedBlob, purposeContext));
+                wrappedBlob.AsSpan(V1HeaderLength, plaintext.Length), wrappedBlob.AsSpan(^TagLength),
+                plaintext, AssociatedData(wrappedBlob, V1HeaderLength, purposeContext));
             ct.ThrowIfCancellationRequested();
             ok = true;
             return plaintext;
         }
         catch (AuthenticationTagMismatchException ex)
         {
-            throw new CryptographicException("Incorrect vault passphrase.", ex);
+            throw new CryptographicException("Incorrect password.", ex);
         }
         finally
         {
@@ -278,7 +390,7 @@ public sealed class PassphraseVaultKeyProtector(
         }
     }
 
-    private static void DeriveKey(string passphrase, ReadOnlySpan<byte> salt, int iterations, Span<byte> output)
+    private static void DeriveV1Key(string passphrase, ReadOnlySpan<byte> salt, int iterations, Span<byte> output)
     {
         byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(passphrase.Normalize(NormalizationForm.FormC));
         try
@@ -288,6 +400,6 @@ public sealed class PassphraseVaultKeyProtector(
         finally { CryptographicOperations.ZeroMemory(utf8); }
     }
 
-    private static byte[] AssociatedData(byte[] envelope, byte[] context) =>
-        [.. envelope.AsSpan(0, HeaderLength), .. context];
+    private static byte[] AssociatedData(byte[] envelope, int headerLength, byte[] context) =>
+        [.. envelope.AsSpan(0, headerLength), .. context];
 }

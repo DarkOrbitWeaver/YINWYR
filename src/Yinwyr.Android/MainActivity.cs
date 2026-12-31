@@ -560,6 +560,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 true, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris,
                 notifications: notificationPresenter, backgroundDelivery: this,
                 deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
+                antiClusterKeyProtector: () => new AndroidDeviceKeyProtector("yinwyr_anticluster_v1", requireUnlockedDevice: false),
                 isForeground: () => resumed,
                 mediaPlaybackHost: new AndroidMediaPlaybackHost(this), mediaLibrary: new AndroidMediaLibrary(this), videoPlaybackHost: new AndroidVideoPlaybackHost(this),
                 callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),

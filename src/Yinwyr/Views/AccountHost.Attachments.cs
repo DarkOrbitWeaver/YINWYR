@@ -1219,8 +1219,9 @@ public sealed partial class AccountHost
         {
             var protector = new PassphraseVaultKeyProtector(
                 token => opening
-                    ? PromptForPassphraseAsync("Verify to open", "Enter your vault passphrase to open the file in another app.", token)
-                    : PromptForPassphraseAsync("Verify download", $"Enter your vault passphrase to save an unencrypted copy to {destination}.", token));
+                    ? PromptForPassphraseAsync("Verify to open", "Enter your password to open the file in another app.", token)
+                    : PromptForPassphraseAsync("Verify download", $"Enter your password to save an unencrypted copy to {destination}.", token),
+                hardwareProtector: AntiClusterProtector());
             await new ProtectedVault(directory, protector).VerifyUnlockAsync(vault!, ct);
             return true;
         }
