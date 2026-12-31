@@ -50,6 +50,30 @@ public sealed partial class AccountLifecycle
         throw new InvalidOperationException("Additional ordered epochs require reconciliation.");
     }
 
+    // Rotate direct conversation epoch keys after sustained activity so a past
+    // transient memory exposure heals without waiting for a device change.
+    private async Task TryRotateDirectGroupForPcsAsync(byte[] gid, WitnessedDirectory own, WitnessedContact peer, CancellationToken ct)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (vault.HasPendingGroupAdvance(gid) || !vault.ShouldRotateGroupForPcs(gid, now))
+            return;
+        try
+        {
+            await DrainBeforeAdvanceAsync(gid, own, peer, ct).ConfigureAwait(false);
+            await AdvanceOrderedGroupAsync(gid, own, peer, propose: true, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is GroupOrderingDisabledException or ServiceBusyException or HttpRequestException or IOException)
+        {
+            // Keep message sends working if the ordering route is unavailable; the next send retries.
+        }
+        catch (InvalidOperationException ex) when (
+            ex.Message.Contains("Group ordering is not enabled", StringComparison.Ordinal) ||
+            ex.Message.Contains("Missing devices require fresh MLS admission", StringComparison.Ordinal) ||
+            ex.Message.Contains("Unresolved MLS proposals", StringComparison.Ordinal))
+        {
+        }
+    }
+
     private static void RequireLocalMember(WitnessedDirectory own, StoredAccountState account, MlsGroupSession parent)
     {
         if (!own.Chain.AccountId.AsSpan().SequenceEqual(account.AccountId) ||

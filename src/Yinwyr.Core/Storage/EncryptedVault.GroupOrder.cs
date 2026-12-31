@@ -12,6 +12,19 @@ internal sealed record PendingGroupAdvance(long ParentEpoch,byte[] ParentDigest,
 
 public sealed partial class EncryptedVault
 {
+    internal bool ShouldRotateGroupForPcs(byte[] gid, long nowUnixSeconds, int maxMessages = 50, long maxAgeSeconds = 86_400) =>
+        RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT sent_since_update, last_update_at FROM mls_groups WHERE group_id_hex = $gid;";
+            cmd.Parameters.AddWithValue("$gid", Convert.ToHexString(gid));
+            using var r = cmd.ExecuteReader();
+            if (!r.Read()) return false;
+            long sent = r.GetInt64(0);
+            long lastUpdate = r.GetInt64(1);
+            return sent >= maxMessages || (sent > 0 && lastUpdate > 0 && nowUnixSeconds - lastUpdate >= maxAgeSeconds);
+        });
+
     internal bool HasPendingGroupAdvance(byte[] gid)=>RunRead(conn=>
     {
         using var cmd=conn.CreateCommand();

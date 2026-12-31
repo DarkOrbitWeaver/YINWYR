@@ -169,6 +169,7 @@ public sealed partial class AccountLifecycle
         if(expectedChatId is not null && !string.Equals(expectedChatId,Convert.ToHexString(gid),StringComparison.Ordinal))
             throw new CryptographicException("This conversation belongs to a retired identity generation.");
         await ReconcileOrderedEpochsAsync(gid,own,peer,ct).ConfigureAwait(false);
+        await TryRotateDirectGroupForPcsAsync(gid,own,peer,ct).ConfigureAwait(false);
         return (gid,own,peer);
     }
 

@@ -413,3 +413,35 @@ it("names a duplicate invitee instead of reporting it as unavailable", async () 
   await expect(handleCallRoute(env, alice.session, "open",
     fields(bytes(32), bytes(32), [bob.account, bob.account]), now)).rejects.toMatchObject({ status: 400, code: "duplicate_invitee" });
 });
+
+it("fails closed on relay_only ICE requests when TURN is unavailable or strips STUN URLs", async () => {
+  const db = new DatabaseSync(":memory:");
+  loadDirectory(db);
+  const now = 1_800_000_000;
+  const wakes = { idFromName: name => name, get: () => ({ fetch: async () => new Response(null, { status: 204 }) }) };
+  const alice = seedPerson(db, "alice", now), bob = seedPerson(db, "bob", now);
+  const baseEnv = {
+    YINWYR_ACCOUNTS: directory(db), YINWYR_INBOX: wakes, YINWYR_ENABLE_CALLS: "true",
+    YINWYR_SFU_APP_ID: "a".repeat(32), YINWYR_SFU_SECRET: "f".repeat(64),
+  };
+  const callId = bytes(32);
+  await handleCallRoute(baseEnv, alice.session, "open", fields(callId, bytes(32), [bob.account]), now);
+
+  // Without TURN credentials, relay_only must fail closed rather than returning STUN.
+  await expect(handleCallRoute(baseEnv, alice.session, "ice-servers", fields(callId, true), now))
+    .rejects.toMatchObject({ status: 503, code: "relay_unavailable" });
+
+  // Normal requests keep the STUN fallback when TURN is unconfigured.
+  const stunReply = decodeCbor(await handleCallRoute(baseEnv, alice.session, "ice-servers", fields(callId), now));
+  expect(stunReply[0].get(1)).toEqual(["stun:stun.cloudflare.com:3478"]);
+
+  // With TURN configured, relay_only strips stun: entries and returns only turn:/turns:.
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+    iceServers: [{ urls: ["stun:stun.cloudflare.com:3478", "turns:turn.cloudflare.com:443?transport=tcp"], username: "u", credential: "p" }],
+  }), { status: 200 })));
+  stubActive = true;
+  const turnEnv = { ...baseEnv, YINWYR_TURN_KEY_ID: "b".repeat(32), YINWYR_TURN_API_TOKEN: "t".repeat(40) };
+  const relayReply = decodeCbor(await handleCallRoute(turnEnv, alice.session, "ice-servers", fields(callId, true), now));
+  expect(relayReply[0].get(1)).toEqual(["turns:turn.cloudflare.com:443?transport=tcp"]);
+  db.close();
+});

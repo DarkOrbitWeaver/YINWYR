@@ -879,13 +879,26 @@ async function issueIceServers(
   body: Uint8Array,
   nowSec: number
 ): Promise<Uint8Array> {
-  const callIdHex = readCallId(body, 1);
+  const fields = decodeCborIntMap(body);
+  if (fields.size < 1 || fields.size > 2)
+    throw new ApiError(400, "invalid_request", "Unexpected ICE server request fields.");
+  const callIdHex = toHex(readBytes(fields.get(1), 32, "call_id"));
+  let relayOnly = false;
+  if (fields.has(2)) {
+    const rawRelayOnly = fields.get(2);
+    if (typeof rawRelayOnly !== "boolean")
+      throw new ApiError(400, "invalid_relay_only", "relay_only must be a boolean.");
+    relayOnly = rawRelayOnly;
+  }
   await requireUsableCall(env, callIdHex, nowSec);
   await requireJoinedMember(env, callIdHex, session, nowSec);
 
   const turnKeyId = env.YINWYR_TURN_KEY_ID ?? "";
   const turnToken = env.YINWYR_TURN_API_TOKEN ?? "";
   if (!/^[0-9a-f]{32}$/.test(turnKeyId) || turnToken.length < 32 || turnToken.length > 256 || /[\s\x00-\x1f]/.test(turnToken)) {
+    if (relayOnly) {
+      throw new ApiError(503, "relay_unavailable", "Private call relay is unavailable.");
+    }
     return encodeCbor([
       new Map<number, CborValue>([[1, ["stun:stun.cloudflare.com:3478"]]]),
     ]);
@@ -926,8 +939,11 @@ async function issueIceServers(
     if (typeof entry !== "object" || entry === null) continue;
     const srv = entry as { urls?: unknown; username?: unknown; credential?: unknown };
     const urlsRaw = Array.isArray(srv.urls) ? srv.urls : typeof srv.urls === "string" ? [srv.urls] : [];
+    const urlPattern = relayOnly
+      ? /^turns?:[A-Za-z0-9.:\-_?=]+$/
+      : /^(stun|turns?):[A-Za-z0-9.:\-_?=]+$/;
     const urls = urlsRaw.filter((u): u is string =>
-      typeof u === "string" && u.length <= 256 && /^(stun|turns?):[A-Za-z0-9.:\-_?=]+$/.test(u)
+      typeof u === "string" && u.length <= 256 && urlPattern.test(u)
     );
     if (urls.length === 0) continue;
     const item = new Map<number, CborValue>([[1, urls]]);
