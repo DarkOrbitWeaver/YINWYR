@@ -167,6 +167,26 @@ public sealed partial class AccountLifecycle
                 null,null,null,null,null,null,null,now, DiscoveryMode: inviteOnly ? 1 : 0, NoRecovery: chain.NoRecovery ? true : null), token).ConfigureAwait(false);
     }, ct);
 
+    public Task<WitnessedDirectory> TransferAdminAsync(byte[] newAdminPublicKey, byte[] newAdminAcceptanceSignature,
+        byte[] newAdminDeviceId, IVaultKeyProtector adminProtector, CancellationToken ct = default)
+    {
+        if (newAdminPublicKey.Length != SignaturePrimitives.MlDsa44PublicKeySize)
+            throw new ArgumentException("Invalid administrator public key.", nameof(newAdminPublicKey));
+        if (newAdminAcceptanceSignature.Length != SignaturePrimitives.MlDsa44SignatureSize)
+            throw new ArgumentException("Invalid acceptance signature.", nameof(newAdminAcceptanceSignature));
+        if (newAdminDeviceId.Length != 16)
+            throw new ArgumentException("Invalid device identity.", nameof(newAdminDeviceId));
+        byte[] nextKey = newAdminPublicKey.ToArray();
+        byte[] nextSig = newAdminAcceptanceSignature.ToArray();
+        byte[] nextDevice = newAdminDeviceId.ToArray();
+        return RunAsync(token => PublishAdminActionAsync(adminProtector, (chain, now) =>
+            new ControlPayload(ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.TransferAdmin,
+                chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence + 1), chain.HeadDigest,
+                chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
+                null, null, nextKey, nextSig, null, null, null, now,
+                NoRecovery: chain.NoRecovery ? true : null, NewAdminDeviceId: nextDevice), token), ct);
+    }
+
     public Task<WitnessedDirectory> RevokeDeviceAsync(byte[] deviceId, IVaultKeyProtector adminProtector,
         CancellationToken ct = default, bool eraseLocal = false)
     {

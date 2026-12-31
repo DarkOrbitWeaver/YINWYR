@@ -241,6 +241,8 @@ public sealed class ControlChainState
                     activeDevices.Values.Any(d => newAdmin.AsSpan().SequenceEqual(d.MlsSigningMlDsa44PublicKey) ||
                         newAdmin.AsSpan().SequenceEqual(d.ArchiveWriterMlDsa44PublicKey)))
                     throw new InvalidDataException("New administrator must have a distinct key.");
+                if (p.NewAdminDeviceId is { } newAdminDev && !activeDevices.ContainsKey(Convert.ToHexString(newAdminDev)))
+                    throw new InvalidDataException("New administrator device must be active on this account.");
                 if (!ControlRecordCodec.VerifyAdminHandoverAcceptance(
                         newAdmin, acceptSig, AccountId, p.RecoveryGeneration, p.Sequence, p.PreviousDigest))
                     throw new InvalidDataException("Invalid new administrator handover acceptance signature.");

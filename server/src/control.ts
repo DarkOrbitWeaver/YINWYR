@@ -57,7 +57,7 @@ function natural(value: CborValue | undefined): value is number {
 export async function verifyControlSuccessor(
   cose: Uint8Array, accountId: Uint8Array, expectedHead: Uint8Array,
   current: CurrentAuthority, devices: DirectoryDevice[], activeDeviceCount = devices.length
-): Promise<ParsedControlEnvelope & { mailboxCapabilityHash?: Uint8Array; discoveryMode?: number }> {
+): Promise<ParsedControlEnvelope & { mailboxCapabilityHash?: Uint8Array; discoveryMode?: number; newAdminDeviceId?: Uint8Array }> {
   if (cose.length > 131072 || cose[0] !== 0xd2 || accountId.length !== 32 || expectedHead.length !== 48) invalid();
   const arr = decodeCbor(cose.subarray(1));
   if (!Array.isArray(arr) || arr.length !== 4) invalid();
@@ -78,7 +78,7 @@ export async function verifyControlSuccessor(
   const base = [1,2,3,4,5,6,7,8,9,17];
   const noRecovery = current.recovery_pub.byteLength === 0;
   const needed = [...base, ...required[op]!, ...(noRecovery ? [21] : [])];
-  const allowed = new Set([...needed, ...(op === 6 ? [16] : []), ...(op === 3 ? [20] : [])]);
+  const allowed = new Set([...needed, ...(op === 6 ? [16] : []), ...(op === 3 ? [20] : []), ...(op === 4 ? [22] : [])]);
   if (needed.some(k => !f.has(k)) || [...f.keys()].some(k => !allowed.has(k))) invalid();
   if (noRecovery && f.get(21) !== true) invalid();
   if (!noRecovery && f.has(21)) invalid();
@@ -139,14 +139,15 @@ export async function verifyControlSuccessor(
       break;
     }
     case 4: {
-      const next = f.get(12), acceptance = f.get(13);
+      const next = f.get(12), acceptance = f.get(13), nextDevice = f.get(22);
       if (!bytes(next,1312) || !bytes(acceptance,2420) || roleKeys.some(k => constantTimeEqual(k,next))) invalid();
+      if (f.has(22) && (!bytes(nextDevice,16) || !devices.some(d => d.device_id === toHex(nextDevice) && (d.is_revoked ?? 0) === 0))) invalid();
       const message = encodeCbor(new Map<number,CborValue>([
         [1,"yinwyr-admin-accept-v1"],[2,accountId],[3,parsed.recoveryGeneration],
         [4,parsed.sequence],[5,expectedHead]
       ]));
       if (!await verifyMlDsa44(next, acceptance, message, "control_verifier_unavailable", "Control signature verification unavailable.")) invalid();
-      break;
+      return bytes(nextDevice,16) ? { ...parsed, newAdminDeviceId: nextDevice } : parsed;
     }
     case 6:
       if (typeof f.get(14) !== "boolean" || !natural(f.get(15)) ||

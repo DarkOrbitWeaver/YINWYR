@@ -84,6 +84,15 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
     const d = p.targetDevice;
     statements.push(db.prepare(`INSERT INTO devices(device_id,account_id,service_p256_pub,mls_pub,archive_pub,write_cap_hash,is_revoked,added_at)
       VALUES(?,?,?,?,?,?,0,?)`).bind(toHex(d.deviceId),accountHex,d.servicePub,d.mlsPub,d.archivePub,toHex(p.mailboxCapabilityHash),nowSec));
+  } else if (p.operation === 4 && p.newAdminDeviceId) {
+    const newAlphaHex = toHex(p.newAdminDeviceId);
+    if (newAlphaHex !== session.deviceId) {
+      statements.push(
+        db.prepare("DELETE FROM linked_devices WHERE device_id=? AND account_id=?").bind(newAlphaHex, accountHex),
+        db.prepare("INSERT OR REPLACE INTO linked_devices(device_id, account_id, control_digest, created_at) VALUES(?, ?, ?, ?)")
+          .bind(session.deviceId, accountHex, digestHex, nowSec)
+      );
+    }
   } else if (p.operation === 3 && p.revokedDeviceId) {
     const id = toHex(p.revokedDeviceId);
     statements.push(
