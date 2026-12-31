@@ -202,13 +202,21 @@ export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: nu
   }
 
   const verifier = await passwordVerifier(passwordSalt, passwordIterations, passwordKey);
-  await env.YINWYR_ACCOUNTS.batch([
+  // The same recovery key authorizes password resets. A rejection blocks both
+  // routes, including a password reset already in flight.
+  const recoveryAllowed = `NOT EXISTS (SELECT 1 FROM recovery_requests WHERE account_id=? AND rejected_at IS NOT NULL)
+    AND EXISTS (SELECT 1 FROM devices WHERE account_id=? AND device_id=? AND is_revoked=0)`;
+  const [updated] = await env.YINWYR_ACCOUNTS.batch([
     env.YINWYR_ACCOUNTS.prepare(
-      "UPDATE password_credentials SET salt = ?, iterations = ?, verifier = ?, updated_at = ? WHERE account_id = ?"
-    ).bind(passwordSalt, passwordIterations, verifier, nowSec, accountHex),
-    env.YINWYR_ACCOUNTS.prepare("DELETE FROM password_limits WHERE account_id = ?").bind(accountHex),
-    env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE account_id = ?").bind(accountHex),
+      `UPDATE password_credentials SET salt=?, iterations=?, verifier=?, updated_at=? WHERE account_id=? AND ${recoveryAllowed}`
+    ).bind(passwordSalt, passwordIterations, verifier, nowSec, accountHex, accountHex, accountHex, deviceHex),
+    env.YINWYR_ACCOUNTS.prepare(`DELETE FROM password_limits WHERE account_id=? AND ${recoveryAllowed}`)
+      .bind(accountHex, accountHex, accountHex, deviceHex),
+    env.YINWYR_ACCOUNTS.prepare(`DELETE FROM sessions WHERE account_id=? AND ${recoveryAllowed}`)
+      .bind(accountHex, accountHex, accountHex, deviceHex),
   ]);
+  if ((updated?.meta?.changes ?? 0) !== 1)
+    throw new ApiError(401, "invalid_recovery_key", "Recovery key or device was not accepted.");
   const resetDevices = await env.YINWYR_ACCOUNTS.prepare("SELECT device_id FROM devices WHERE account_id = ?")
     .bind(accountHex).all<{ device_id: string }>();
   await Promise.allSettled((resetDevices.results ?? []).map(device =>

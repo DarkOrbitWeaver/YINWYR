@@ -56,7 +56,7 @@ async function buildPopHeader(serviceKey, method, path, ts, nonceHex, bodyBytes,
 function loadDirectory(db) {
   for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql",
     "0005_link_credentials.sql", "0006_mailbox_capabilities.sql", "0007_group_order.sql",
-    "0008_sibling_capabilities.sql", "0009_session_expiry_index.sql", "0010_password_auth.sql", "0011_calls.sql", "0012_call_track_sessions.sql", "0013_rate_limits_retention.sql", "0014_package_claim_limits.sql", "0015_route_rate_limits.sql", "0016_discovery_invites_introductions.sql"]) {
+    "0008_sibling_capabilities.sql", "0009_session_expiry_index.sql", "0010_password_auth.sql", "0011_calls.sql", "0012_call_track_sessions.sql", "0013_rate_limits_retention.sql", "0014_package_claim_limits.sql", "0015_route_rate_limits.sql", "0016_discovery_invites_introductions.sql", "0021_recovery_requests.sql"]) {
     const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8").replace(/^--.*$/gm, "");
     for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) db.exec(statement);
   }
@@ -235,6 +235,14 @@ it("recovery key resets the password only with the active device key", async () 
     const reset = decodeCborIntMap(await handlePasswordReset(env, body, now));
     expect(reset.get(2)).toBe("linked");
     await expect(handlePasswordReset(env, body, now)).rejects.toMatchObject({ status: 401 });
+
+    const denied = await resetBody();
+    db.prepare("INSERT INTO recovery_requests VALUES (?, ?, 'head', ?, ?, ?)")
+      .run(toHex(account), crypto.randomUUID(), binding, now + 60, now);
+    const sessions = db.prepare("SELECT COUNT(*) AS n FROM sessions");
+    const count = sessions.get().n;
+    await expect(handlePasswordReset(env, denied, now)).rejects.toMatchObject({ status: 401, code: "invalid_recovery_key" });
+    expect(sessions.get().n).toBe(count);
 
     async function login(passwordKey) {
       const start = decodeCborIntMap(await handleAuthStart(request, env,
