@@ -1359,6 +1359,7 @@ public sealed partial class AccountHost : UserControl
         var recovery = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key", showLabel: true);
         var password = new PasswordInput("New password", AccountPassword.MaxLength, "New password", "new password", showLabel: true);
         var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password confirmation", showLabel: true);
+        var revokeOthers = ConfirmCheck("Revoke other devices");
         var error = ErrorNote();
         var submit = Primary("Reset password");
         var back = Link("Back");
@@ -1368,6 +1369,7 @@ public sealed partial class AccountHost : UserControl
         void UpdateMode()
         {
             recovery.IsVisible = !usingAlpha;
+            revokeOthers.IsVisible = usingAlpha;
             useRecoveryToggle.IsVisible = useAlphaDevice && usingAlpha;
         }
         UpdateMode();
@@ -1410,11 +1412,12 @@ public sealed partial class AccountHost : UserControl
             }
             string newPassword = password.Text;
             bool viaAlpha = usingAlpha;
+            bool shouldRevokeOthers = usingAlpha && revokeOthers.IsChecked == true;
             recovery.Clear();
             password.Clear();
             confirm.Clear();
             if (viaAlpha)
-                Begin(ct => ResetPasswordWithAlphaAsync(newPassword, ct));
+                Begin(ct => ResetPasswordWithAlphaAsync(newPassword, shouldRevokeOthers, ct));
             else
                 Begin(ct => ResetPasswordAsync(record, newPassword, ct));
         }
@@ -1441,12 +1444,12 @@ public sealed partial class AccountHost : UserControl
             ? "Confirm on this Alpha device to set a new password."
             : "Use the recovery key from when you created your account.";
         Content = Page("Reset password", subtitle,
-            recovery, password, confirm, error, submit, useRecoveryToggle, back);
+            recovery, password, confirm, revokeOthers, error, submit, useRecoveryToggle, back);
         FocusEntryPage(usingAlpha ? password.FocusInput : recovery.FocusInput);
         Touch();
     }
 
-    private async Task ResetPasswordWithAlphaAsync(string newPassword, CancellationToken ct)
+    private async Task ResetPasswordWithAlphaAsync(string newPassword, bool revokeOtherDevices, CancellationToken ct)
     {
         var store = Store();
         if (!await CanOpenLocalAsync(store, ct) || !await Task.Run(() => store.CanUseDeviceUnlock, ct))
@@ -1456,9 +1459,10 @@ public sealed partial class AccountHost : UserControl
         vault = opened;
         ct.ThrowIfCancellationRequested();
         lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+        string? warning;
         try
         {
-            await lifecycle.ResetPasswordWithAlphaAsync(newPassword, AdminProtector(), ct);
+            warning = await lifecycle.ResetPasswordWithAlphaAsync(newPassword, AdminProtector(), revokeOtherDevices, ct);
         }
         catch (HttpRequestException ex) when (ex is not DeviceRemovedException && ex.StatusCode == HttpStatusCode.Unauthorized)
         {
@@ -1468,6 +1472,8 @@ public sealed partial class AccountHost : UserControl
         store.SetSignedOut(false);
         SetProgressStep("Opening your encrypted chats…");
         await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
+        if (!string.IsNullOrEmpty(warning))
+            shell?.ShowOperationError(warning);
     }
 
     private async Task ResetPasswordAsync(string recoveryRecord, string newPassword, CancellationToken ct)

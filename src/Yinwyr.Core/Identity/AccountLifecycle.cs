@@ -234,8 +234,9 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
 
     // Replaces a forgotten service password directly from the Alpha approving device
     // using its protected administrator key and device key. No recovery phrase needed.
-    public Task<bool> ResetPasswordWithAlphaAsync(string newPassword, IVaultKeyProtector adminProtector,
-        CancellationToken ct = default) => RunAsync(async token =>
+    // Returns a warning message when revokeOtherDevices was requested but did not remove every device.
+    public Task<string?> ResetPasswordWithAlphaAsync(string newPassword, IVaultKeyProtector adminProtector,
+        bool revokeOtherDevices = false, CancellationToken ct = default) => RunAsync(async token =>
     {
         var enrollment = vault.LoadEnrollment() ?? throw new InvalidOperationException("No local account enrollment.");
         if (!enrollment.IsConfirmed) throw new InvalidOperationException("Finish setting up this account first.");
@@ -275,7 +276,10 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
             var updated = new StoredEnrollment(enrollment.ServiceOrigin, passwordSalt, AccountPassword.KdfIterations,
                 enrollment.InboxWriteCapability, true, true);
             Activate(account, updated, session, true, token);
-            return true;
+            if (!revokeOtherDevices) return null;
+
+            return await RevokeOthersWithSeedAsync(account.OwnDeviceId, adminProtector, adminSeed, token)
+                .ConfigureAwait(false);
         }
         finally
         {
@@ -285,6 +289,46 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
             ClearAccountSecrets(account);
         }
     }, ct);
+
+    private async Task<string?> RevokeOthersWithSeedAsync(byte[] ownDeviceId, IVaultKeyProtector adminProtector,
+        byte[] adminSeed, CancellationToken token)
+    {
+        try
+        {
+            var initial = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+            if (!initial.OwnDeviceActive ||
+                !initial.Freshness.IsCurrentFor(initial.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                return "Password reset. Couldn't confirm removal of other devices.";
+            var initialActive = initial.Chain.ActiveDevices.Select(d => d.DeviceId.ToArray()).ToArray();
+            var targets = initialActive.Where(d => !d.AsSpan().SequenceEqual(ownDeviceId)).ToArray();
+            int removed = 0;
+            foreach (byte[] target in targets)
+            {
+                try
+                {
+                    var current = await RevokeDeviceCoreAsync(target, adminProtector, adminSeed, token).ConfigureAwait(false);
+                    removed++;
+                    var actual = current.Chain.ActiveDevices.Select(d => d.DeviceId.ToArray()).ToArray();
+                    if (!SameDevices(actual, ExpectedAfter(initialActive, targets, removed)))
+                        return $"Password reset. Removed {removed} of {targets.Length} other devices.";
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or
+                    CryptographicException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException or
+                    OperationCanceledException or TimeoutException)
+                {
+                    var partial = await PartialAfterFailureAsync(ownDeviceId, initialActive, targets, removed, ex, token)
+                        .ConfigureAwait(false);
+                    return "Password reset. " + partial.Message;
+                }
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or
+            CryptographicException or InvalidDataException or OperationCanceledException or TimeoutException)
+        {
+            return "Password reset. Couldn't confirm removal of other devices.";
+        }
+    }
 
     // The recovery key can replace a forgotten service password from an active
     // local installation. It does not unlock or replace the local vault key.
