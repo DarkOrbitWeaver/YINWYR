@@ -127,7 +127,7 @@ public sealed partial class LoginView : UserControl
         LinkButton.IsVisible = isGuest && canLink;
         LinkButton.IsEnabled = canLink;
         GuestPanel.IsVisible = CreateButton.IsVisible || LinkButton.IsVisible;
-        RecoveryButton.IsVisible = false;
+        RecoveryButton.IsVisible = canRecover && isGuest;
         RecoveryButton.IsEnabled = canRecover;
 
         RetryStorageButton.IsVisible = canRetryStorage;

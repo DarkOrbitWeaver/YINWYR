@@ -203,7 +203,7 @@ async function fetchControlLog(origin: string, accountId: Uint8Array): Promise<U
   return null;
 }
 
-async function verifyControlLog(accountId: Uint8Array, records: Uint8Array[]): Promise<VerifiedHead | null> {
+async function verifyControlLog(accountId: Uint8Array, records: Uint8Array[], expectedPrior?: WitnessHeadRow | null): Promise<VerifiedHead | null> {
   if (records.length === 0) return null;
 
   let recoveryPub: Uint8Array | null = null;
@@ -214,6 +214,7 @@ async function verifyControlLog(accountId: Uint8Array, records: Uint8Array[]): P
   let prevDigest: Uint8Array = new Uint8Array(0);
   let floor = 0;
   let retired = false;
+  let matchedPrior = !expectedPrior;
 
   const aad = new Uint8Array(CONTROL_AAD_PREFIX.length + 32);
   aad.set(CONTROL_AAD_PREFIX, 0);
@@ -332,7 +333,13 @@ async function verifyControlLog(accountId: Uint8Array, records: Uint8Array[]): P
     }
 
     prevDigest = await sha384(cose);
+    if (expectedPrior && gen === expectedPrior.recovery_generation && seq === expectedPrior.sequence) {
+      if (toHex(prevDigest) !== expectedPrior.head_digest) return null;
+      matchedPrior = true;
+    }
   }
+
+  if (!matchedPrior) return null;
 
   return {
     accountId,
@@ -444,8 +451,12 @@ async function verifyAccountHead(env: WitnessEnv, accountId: Uint8Array, expecte
   }
   if (records === null) return { status: BATCH_UPSTREAM_UNAVAILABLE };
   if (records.length === 0) return { status: BATCH_ACCOUNT_NOT_FOUND };
-  const head = await verifyControlLog(accountId, records);
-  if (!head) return { status: BATCH_LOG_VERIFICATION_FAILED };
+  const accountHex = toHex(accountId);
+  const existing = await env.YINWYR_WITNESS_DB.prepare(
+    "SELECT recovery_generation, sequence, head_digest, deletion_floor, is_retired FROM witness_heads WHERE account_id = ?"
+  ).bind(accountHex).first<WitnessHeadRow>();
+  const head = await verifyControlLog(accountId, records, existing);
+  if (!head) return { status: existing ? BATCH_HIGH_WATER_CONFLICT : BATCH_LOG_VERIFICATION_FAILED };
 
   const nowSec = Math.floor(Date.now() / 1000);
   // The recorded head moves even when the caller expected something else, so a stale caller

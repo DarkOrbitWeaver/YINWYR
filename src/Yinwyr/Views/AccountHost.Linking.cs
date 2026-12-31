@@ -813,7 +813,7 @@ public sealed partial class AccountHost
                     {
                         if (stopped || stopping) return;
                         Content = Page("Finishing setup", "",
-                            Note("Device approved\nConnected\nOpening chats..."), Progress());
+                            Note("Device approved\nConnected\nOpening chats…"), Progress());
                         ClearLinkPage();
                         Store().SetSignedOut(false);
                         await OpenWorkspaceAsync(budget.Token, authenticated: true);
@@ -851,7 +851,7 @@ public sealed partial class AccountHost
             retry.Click += (_, _) =>
             {
                 retry.IsEnabled = false;
-                retry.Content = "Opening chats...";
+                retry.Content = "Opening chats…";
                 cancel.IsEnabled = false;
                 done.TrySetResult(true);
             };
@@ -876,7 +876,7 @@ public sealed partial class AccountHost
     {
         if (!CanLink() || origin is null || stopped || stopping || locking is not null) return;
         ClearLinkPage();
-        Content = Page("Show QR code", "Creating code...", Progress());
+        Content = Page("Show QR code", "Creating code…", Progress());
         Touch();
 
         var scope = BeginLinkFlowScope();
@@ -1113,7 +1113,7 @@ public sealed partial class AccountHost
         var scope = BeginLinkFlowScope();
         var activeLifecycle = lifecycle;
 
-        Content = Page("Link a device", "Creating code...", Progress());
+        Content = Page("Link a device", "Creating code…", Progress());
         Touch();
 
         _ = CreateAndShowApproverOfferAsync(activeLifecycle, scope);
@@ -1781,12 +1781,15 @@ public sealed partial class AccountHost
             copyBtn.Click += async (_, _) =>
             {
                 if (expiredShown) return;
-                var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-                if (clipboard is null || string.IsNullOrEmpty(clipValue)) return;
-                await clipboard.SetTextAsync(clipValue);
+                if (string.IsNullOrEmpty(clipValue) || !await ClipboardText.TryCopyAsync(copyBtn, clipValue))
+                {
+                    status.Text = ClipboardText.Unavailable;
+                    return;
+                }
                 if (expiredShown) return;
                 copyIcon.Content = Icons.Stroke(Icons.Check, 18, Palette.Primary);
                 ToolTip.SetTip(copyBtn, "Copied");
+                AutomationProperties.SetName(copyBtn, "Copied");
                 var resetTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
                 resetTimer.Tick += (_, _) =>
                 {
@@ -1794,6 +1797,7 @@ public sealed partial class AccountHost
                     if (expiredShown) return;
                     copyIcon.Content = Icons.Stroke(Icons.Copy, 18, Palette.Primary);
                     ToolTip.SetTip(copyBtn, "Copy code");
+                    AutomationProperties.SetName(copyBtn, "Copy code");
                 };
                 resetTimer.Start();
             };

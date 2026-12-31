@@ -229,7 +229,22 @@ public sealed class ExternalSecretVaultTests
             _ => Task.FromResult("correct horse battery staple"),
             hardwareProtector: otherHardware,
             settings: fast);
-        await Assert.ThrowsAnyAsync<CryptographicException>(() => otherDevice.UnwrapAsync(envelope, context, default));
+        var missingKeyEx = await Assert.ThrowsAsync<CryptographicException>(() => otherDevice.UnwrapAsync(envelope, context, default));
+        Assert.Contains("device key that protected this vault", missingKeyEx.Message);
+
+        // Tampered Argon2id parameters must be refused before running derivation.
+        byte[] tampered = envelope.ToArray();
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(tampered.AsSpan(6, 4), 524_288);
+        tampered[10] = 20;
+        tampered[11] = 8;
+        int prompts = 0;
+        var checkedProtector = new PassphraseVaultKeyProtector(
+            _ => { prompts++; return Task.FromResult("correct horse battery staple"); },
+            hardwareProtector: hardware,
+            settings: fast);
+        var tamperedEx = await Assert.ThrowsAsync<CryptographicException>(() => checkedProtector.UnwrapAsync(tampered, context, default));
+        Assert.Contains("key settings were modified", tamperedEx.Message);
+        Assert.Equal(0, prompts);
     }
 
     [Fact]

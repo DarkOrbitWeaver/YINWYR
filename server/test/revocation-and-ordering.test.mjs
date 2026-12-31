@@ -9,7 +9,7 @@ import { requireControlLogRoom } from "../src/control.js";
 import { sha384, toHex } from "../src/crypto.js";
 import { completeEnrollment } from "../src/enrollment.js";
 import { handleGroupOrder } from "../src/group-order.js";
-import { readRecoveryRequest, RECOVERY_WAIT_SECONDS, rejectRecoveryRequest } from "../src/recovery-delay.js";
+import { readRecoveryRequest, RECOVERY_WAIT_SECONDS, rejectRecoveryRequest, requireRecoveryWait } from "../src/recovery-delay.js";
 import { purgeStaleRows } from "../src/retention.js";
 import { LIMITS } from "../src/types.js";
 
@@ -235,4 +235,20 @@ it("routine control changes cannot use the space reserved for account closure", 
     .rejects.toMatchObject({ status: 409, code: "control_history_full" });
   await expect(requireControlLogRoom(directory(db), session.accountId, LIMITS.maxControlBytes, 8))
     .resolves.toBeUndefined();
+});
+
+it("recovery rejection still succeeds after the account head advances", async () => {
+  using db = open();
+  const alice = await person(db, "alice");
+  const binding = bytes(48);
+  await expect(requireRecoveryWait(directory(db), alice.session.accountId, "head", binding, NOW))
+    .rejects.toMatchObject({ status: 409, code: "recovery_waiting" });
+  const reqId = db.prepare("SELECT request_id FROM recovery_requests WHERE account_id = ?")
+    .get(alice.session.accountId).request_id;
+  // Advance account head as happens on any normal rename, AddDevice, or discovery toggle.
+  db.prepare("UPDATE accounts SET head_digest = 'head-moved' WHERE account_id = ?").run(alice.session.accountId);
+  const reply = decodeCborIntMap(await rejectRecoveryRequest(directory(db), alice.session, fields(reqId), NOW + 5));
+  expect(reply.get(1)).toBe(true);
+  await expect(requireRecoveryWait(directory(db), alice.session.accountId, "head-moved", binding, NOW + RECOVERY_WAIT_SECONDS + 10))
+    .rejects.toMatchObject({ status: 409, code: "recovery_rejected" });
 });

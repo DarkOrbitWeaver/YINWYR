@@ -50,12 +50,16 @@ export async function rejectRecoveryRequest(db: D1Database, session: SessionCont
   const id = fields.get(1);
   if (fields.size !== 1 || typeof id !== "string" || !/^[0-9a-f-]{36}$/.test(id))
     throw new ApiError(400, "invalid_recovery", "Expected a recovery request ID.");
+  // Rejection must survive a head change: the request ID is the key, and the row's
+  // predecessor only records what the caller saw when filing. Requiring the account
+  // head to still equal that predecessor let any ordinary admin-signed record (rename,
+  // discovery mode, sync policy) silently void a pending rejection.
   const result = await db.prepare(
     `UPDATE recovery_requests SET rejected_at=?
      WHERE account_id=? AND request_id=? AND rejected_at IS NULL
        AND EXISTS (SELECT 1 FROM accounts a JOIN devices d ON d.account_id=a.account_id
          WHERE a.account_id=recovery_requests.account_id AND a.is_retired=0
-           AND a.head_digest=recovery_requests.predecessor AND d.device_id=? AND d.is_revoked=0)`
+           AND d.device_id=? AND d.is_revoked=0)`
   ).bind(now, session.accountId, id, session.deviceId).run();
   return encodeCbor(new Map<number, CborValue>([[1, (result.meta?.changes ?? 0) === 1]]));
 }

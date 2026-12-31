@@ -69,6 +69,7 @@ internal sealed class MediaPicker : UserControl
     private bool stickerMode, stickerLoading, stickerFavoritesOnly, stickerManaging;
     private Guid? confirmingStickerDelete;
     private int stickerLoadGeneration;
+    private CancellationTokenSource? stickerLoadCancellation;
     private Grid? touchSearch;
     private ItemsControl? searchResults;
     private ScrollViewer? searchResultScroll;
@@ -288,6 +289,11 @@ internal sealed class MediaPicker : UserControl
 
     internal async Task ReloadStickersAsync()
     {
+        // A newer reload abandons the previous load instead of stacking work.
+        stickerLoadCancellation?.Cancel();
+        stickerLoadCancellation?.Dispose();
+        var cancellation = new CancellationTokenSource();
+        stickerLoadCancellation = cancellation;
         int generation = ++stickerLoadGeneration;
         stickerLoading = true;
         RenderStickers();
@@ -295,7 +301,7 @@ internal sealed class MediaPicker : UserControl
         {
             IReadOnlyList<StickerEntry> loaded = StickerLoader is null
                 ? []
-                : await StickerLoader(CancellationToken.None);
+                : await StickerLoader(cancellation.Token);
             if (generation == stickerLoadGeneration) ReplaceStickerEntries(loaded);
         }
         catch (OperationCanceledException) { }
@@ -314,6 +320,8 @@ internal sealed class MediaPicker : UserControl
                 stickerLoading = false;
                 RenderStickers();
             }
+            cancellation.Dispose();
+            if (ReferenceEquals(stickerLoadCancellation, cancellation)) stickerLoadCancellation = null;
         }
     }
 

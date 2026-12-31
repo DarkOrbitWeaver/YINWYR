@@ -304,8 +304,8 @@ public sealed class PassphraseVaultKeyProtector(
             MemoryKiB: (int)BinaryPrimitives.ReadUInt32BigEndian(wrappedBlob.AsSpan(6, 4)),
             Iterations: wrappedBlob[10],
             Parallelism: wrappedBlob[11]);
-        if (!chosen.IsSupported)
-            throw new CryptographicException("Unsupported vault key settings.");
+        if (!chosen.IsSupported || !IsAllowedV2Settings(chosen, mode))
+            throw new CryptographicException("This vault's key settings were modified.");
 
         string passphrase = await requestPassphrase(ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
@@ -329,9 +329,20 @@ public sealed class PassphraseVaultKeyProtector(
                 inner, AssociatedData(wrappedBlob, V2HeaderLength, purposeContext));
             ct.ThrowIfCancellationRequested();
 
-            opened = mode == ModePasswordOnly
-                ? inner.ToArray()
-                : await hardwareProtector!.UnwrapAsync(inner, purposeContext, ct).ConfigureAwait(false);
+            if (mode == ModePasswordOnly)
+                opened = inner.ToArray();
+            else
+            {
+                try
+                {
+                    opened = await hardwareProtector!.UnwrapAsync(inner, purposeContext, ct).ConfigureAwait(false);
+                }
+                catch (CryptographicException ex)
+                {
+                    throw new CryptographicException(
+                        "The device key that protected this vault is missing or changed. Sign in on a linked device to restore your history.", ex);
+                }
+            }
             ct.ThrowIfCancellationRequested();
             ok = true;
             return opened;
@@ -346,6 +357,16 @@ public sealed class PassphraseVaultKeyProtector(
             CryptographicOperations.ZeroMemory(inner);
             if (!ok && opened is not null) CryptographicOperations.ZeroMemory(opened);
         }
+    }
+
+    private bool IsAllowedV2Settings(Argon2idSettings candidate, byte mode)
+    {
+        if (candidate == (settings ?? Argon2idSettings.DefaultForPlatform())) return true;
+        // Password-only envelopes can move between Windows and Android defaults.
+        if (mode == ModePasswordOnly &&
+            (candidate == new Argon2idSettings(65_536, 4, 2) || candidate == new Argon2idSettings(131_072, 3, 2)))
+            return true;
+        return false;
     }
 
     private async Task<byte[]> UnwrapV1Async(byte[] wrappedBlob, byte[] purposeContext, CancellationToken ct)

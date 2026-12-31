@@ -117,6 +117,8 @@ public static class AccountPassword
                 .WithParallelism(settings.Parallelism);
             if (!domain.IsEmpty)
             {
+                // WithAdditional binds the domain tag into Argon2's AD field.
+                // Do not switch to WithSecret: that changes every existing YVP2 key.
                 secret = domain.ToArray();
                 parameters.WithAdditional(secret);
             }
@@ -128,6 +130,7 @@ public static class AccountPassword
         finally
         {
             CryptographicOperations.ZeroMemory(utf8);
+            CryptographicOperations.ZeroMemory(saltCopy);
             CryptographicOperations.ZeroMemory(derived);
             if (secret.Length > 0) CryptographicOperations.ZeroMemory(secret);
         }

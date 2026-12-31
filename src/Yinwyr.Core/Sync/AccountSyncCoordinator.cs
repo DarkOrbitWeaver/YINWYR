@@ -56,6 +56,9 @@ public interface IAccountSyncHost
 
     // Queued work finished and changed stored messages without an inbox result to show.
     void OnLocalDataChanged();
+
+    // Service reported that this device was removed; host must verify via witnessed proof.
+    void OnDeviceRemoved(string message) { }
 }
 
 // Time and waiting, replaceable so tests run in virtual time.
@@ -354,6 +357,11 @@ public sealed class AccountSyncCoordinator : IAsyncDisposable
         {
             renewed = await source.RenewSessionAsync(ct).ConfigureAwait(false);
         }
+        catch (DeviceRemovedException ex)
+        {
+            if (!ct.IsCancellationRequested) host.OnDeviceRemoved(ex.Message);
+            renewed = false;
+        }
         // The service answered and turned this device down, so it is not offline.
         catch (HttpRequestException ex) when (ex is not ServiceBusyException &&
             ex.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
@@ -424,6 +432,10 @@ public sealed class AccountSyncCoordinator : IAsyncDisposable
             case ServiceBusyException busy:
                 CloseServiceGate(busy.RetryAfterSeconds);
                 host.OnConnection(online: false, atCapacity: true);
+                break;
+            case DeviceRemovedException removed:
+                host.OnDeviceRemoved(removed.Message);
+                failureRetryAt = clock.MonotonicMilliseconds() + failure.NextDelayMilliseconds(clock.Jitter());
                 break;
             case SessionExpiredException:
                 // The session was dropped mid-pass. The next pass renews it; this is not an outage.

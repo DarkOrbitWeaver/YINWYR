@@ -1363,7 +1363,7 @@ internal sealed partial class ChatPane
         ClearMediaLibrarySelectionState();
         CloseMediaLibrary(restoreFocus: false);
         chatSurface.IsEnabled = true;
-        if (OperatingSystem.IsAndroid()) composerBox.Focus(); else attachButton.Focus();
+        composerBox.Focus();
         if (chatId is not null && draftIds.Length > 0)
             AttachmentDraftsDiscardRequested?.Invoke(chatId, draftIds);
     }
@@ -1417,7 +1417,7 @@ internal sealed partial class ChatPane
             previousFocus.IsAttachedToVisualTree())
             previousFocus.Focus();
         else if (restoreFocus && chatSurface.IsEnabled)
-            attachButton.Focus();
+            composerBox.Focus();
     }
 
     internal void ClearMediaLibraryPreviews() => CloseMediaLibrary(restoreFocus: false);

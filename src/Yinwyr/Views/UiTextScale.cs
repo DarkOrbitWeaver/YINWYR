@@ -12,7 +12,8 @@ internal static class UiTextScale
 {
     private sealed class BaseSize
     {
-        public double Value;
+        public double FontSize;
+        public double LineHeight;
     }
 
     private static readonly ConditionalWeakTable<Control, BaseSize> Bases = new();
@@ -32,11 +33,24 @@ internal static class UiTextScale
         foreach (var control in root.GetVisualDescendants().OfType<Control>()) Visit(control);
         foreach (var control in root.GetLogicalDescendants().OfType<Control>()) Visit(control);
         foreach (var control in targets)
+        {
             if (!Bases.TryGetValue(control, out _))
-                Bases.Add(control, new BaseSize { Value = control.GetValue(TextElement.FontSizeProperty) });
+            {
+                double lineHeight = control is TextBlock tb ? tb.LineHeight : double.NaN;
+                Bases.Add(control, new BaseSize
+                {
+                    FontSize = control.GetValue(TextElement.FontSizeProperty),
+                    LineHeight = lineHeight
+                });
+            }
+        }
         foreach (var control in targets)
-            if (Bases.TryGetValue(control, out var basis))
-                control.SetValue(TextElement.FontSizeProperty, basis.Value * Current);
+        {
+            if (!Bases.TryGetValue(control, out var basis)) continue;
+            control.SetValue(TextElement.FontSizeProperty, basis.FontSize * Current);
+            if (control is TextBlock tb && !double.IsNaN(basis.LineHeight) && basis.LineHeight > 0)
+                tb.LineHeight = basis.LineHeight * Current;
+        }
     }
 
     private static bool AffectsText(Control control) =>

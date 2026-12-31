@@ -341,7 +341,6 @@ internal sealed partial class ChatPane
         mobileAttachmentReview.Child = layout;
         DisposeDeferredThumbnails();
         UpdateMobileReviewBusy();
-        if (force && chatSurface.IsEnabled) close.Focus();
     }
 
     private bool IsMobileReviewInteracting() =>

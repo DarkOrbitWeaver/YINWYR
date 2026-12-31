@@ -40,7 +40,7 @@ internal sealed class SharedAttachmentsView : StackPanel
             SharedAttachmentFilter.Files, SharedAttachmentFilter.Links, SharedAttachmentFilter.Audio];
         foreach (var filter in order)
         {
-            var button = new Button { Content = filter.ToString(), Padding = new Thickness(10, 5), MinHeight = 36 };
+            var button = new Button { Content = filter.ToString(), Padding = new Thickness(10, 5), MinHeight = 44 };
             AutomationProperties.SetName(button, $"{filter} shared items");
             button.Click += (_, _) => { selected = filter; page = 0; Render(); };
             filters.Add(filter, button);

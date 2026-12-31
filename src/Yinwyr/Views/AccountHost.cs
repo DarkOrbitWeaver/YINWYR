@@ -66,7 +66,6 @@ public sealed partial class AccountHost : UserControl
     private readonly Func<CancellationToken, Task<string?>>? scanQrCamera;
     private IVaultKeyProtector? deviceProtectorInstance;
     private IVaultKeyProtector? antiClusterProtectorInstance;
-    private bool antiClusterChecked;
     private AppLockMode lockMode = AppLockMode.Normal;
     private PinLockView? pinLockView;
     private bool pinLocked;
@@ -235,8 +234,7 @@ public sealed partial class AccountHost : UserControl
 
     private IVaultKeyProtector? AntiClusterProtector()
     {
-        if (antiClusterChecked) return antiClusterProtectorInstance;
-        antiClusterChecked = true;
+        if (antiClusterProtectorInstance is not null) return antiClusterProtectorInstance;
         var candidate = antiClusterKeyProtector?.Invoke();
         if (candidate is not null && candidate.ProbeQualification().CanProtectDeviceLocalKeys)
             antiClusterProtectorInstance = candidate;
@@ -861,6 +859,7 @@ public sealed partial class AccountHost : UserControl
 
             void Submit()
             {
+                if (stopped || stopping || operation is not null || locking is not null) return;
                 if (restrictActivity is not bool restricted || !create.IsEnabled) return;
                 if (!HandleRules.TryValidateCleanDisplayName(name.Text ?? "", out string displayName, out string validationError))
                 {
@@ -1050,12 +1049,17 @@ public sealed partial class AccountHost : UserControl
         }
     }
 
-    private void SetProgressStep(string step) =>
+    private void SetProgressStep(string step)
+    {
+        var pending = operationCancellation;
+        if (pending is null) return;
         Dispatcher.UIThread.Post(() =>
         {
-            if (!stopped && !stopping && locking is null)
+            // A cancelled operation must not overwrite the page of the one that replaced it.
+            if (!stopped && !stopping && locking is null && ReferenceEquals(operationCancellation, pending))
                 Content = Page(step, "", Progress(), LinkCancel());
         });
+    }
 
     private async Task WipeRevokedHighRiskDeviceAsync()
     {
@@ -1271,7 +1275,8 @@ public sealed partial class AccountHost : UserControl
         SetProgressStep("Protecting your password…");
         if (restrictActivity && !useOverride)
         {
-            var antiCluster = AntiClusterProtector();
+            var antiCluster = AntiClusterProtector()
+                ?? throw new EntryException("Hardware key protection isn't available on this device, so High risk can't be enabled here.");
             var onePasswordProtector = new PassphraseVaultKeyProtector(
                 _ => Task.FromResult(password),
                 _ => Task.FromResult(password),
@@ -1390,6 +1395,7 @@ public sealed partial class AccountHost : UserControl
 
         void Submit()
         {
+            if (stopped || stopping || operation is not null || locking is not null) return;
             string record = "";
             if (!usingAlpha)
             {
@@ -1475,8 +1481,14 @@ public sealed partial class AccountHost : UserControl
         }
         ct.ThrowIfCancellationRequested();
         store.SetSignedOut(false);
+        // Never let Alpha password reset bypass a configured local app PIN.
+        bool keepPinGate = await Task.Run(() =>
+        {
+            var prefs = vault.ReadPrivacyPreferences();
+            return prefs.LockMode == AppLockMode.Pin && prefs.HasPin;
+        }, ct);
         SetProgressStep("Opening your encrypted chats…");
-        await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
+        await OpenWorkspaceAsync(ct, showPinGate: keepPinGate, authenticated: !keepPinGate);
         if (!string.IsNullOrEmpty(warning))
             shell?.ShowOperationError(warning);
     }
@@ -1815,7 +1827,25 @@ public sealed partial class AccountHost : UserControl
 
         public void OnLocalDataChanged() => Dispatcher.UIThread.Post(host.RefreshWorkspaceAfterBackgroundChange);
 
+        public void OnDeviceRemoved(string message) => Dispatcher.UIThread.Post(() => _ = host.HandleSyncedDeviceRemovedAsync(owner, message));
+
         private bool Current => !host.stopped && !host.stopping && host.locking is null && ReferenceEquals(host.lifecycle, owner);
+    }
+
+    private async Task HandleSyncedDeviceRemovedAsync(AccountLifecycle owner, string message)
+    {
+        if (stopped || stopping || locking is not null || !ReferenceEquals(lifecycle, owner)) return;
+        var (removed, eraseLocal) = await owner.ReadOwnRemovalProofAsync(CancellationToken.None);
+        if (stopped || stopping || locking is not null || !ReferenceEquals(lifecycle, owner)) return;
+        if (removed && (lockMode == AppLockMode.RequireUnlockKey || eraseLocal))
+        {
+            await WipeRevokedHighRiskDeviceAsync();
+            return;
+        }
+        deviceRemoved = true;
+        shell?.SetDeviceRemoved(true);
+        UpdateServiceAccess();
+        if (!string.IsNullOrEmpty(message)) shell?.ShowOperationError(message);
     }
 
     private void RefreshWorkspaceAfterBackgroundChange()

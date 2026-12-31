@@ -1819,7 +1819,7 @@ internal sealed partial class ChatPane
         bool audio = selected.Info.Kind == AttachmentKind.Audio;
         if (image || selected.Info.Kind == AttachmentKind.Text && !selected.IsPastedText)
         {
-            var previewBtn = new Button { Content = image ? "Open full view" : "Preview text", FontSize = 11.5, Padding = new Thickness(10, 4), MinHeight = 26 };
+            var previewBtn = new Button { Content = image ? "Open full view" : "Preview text", FontSize = 11.5, Padding = new Thickness(10, 4), MinHeight = 44 };
             previewBtn.Classes.Add("secondary");
             previewBtn.Click += (_, _) =>
             {

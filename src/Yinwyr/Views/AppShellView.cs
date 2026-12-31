@@ -3264,7 +3264,7 @@ public sealed partial class AppShellView : UserControl
         cancel.Classes.Add("secondary");
         cancel.Click += (_, _) => CloseSheet();
 
-        var confirm = new Button { Content = groups == 0 ? "Delete" : "Confirm" };
+        var confirm = new Button { Content = groups == 0 ? "Delete" : direct == 0 ? "Clear history" : "Delete and clear" };
         confirm.Classes.Add("danger");
         confirm.Click += async (_, _) =>
         {
