@@ -2269,7 +2269,7 @@ internal static partial class Program
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-enrollment-");
         using var protector = new TestVaultProtector();
-        using var vaultProtector = new TestVaultProtector(qualified: false);
+        using var vaultProtector = new TestVaultProtector(qualified: true);
         using var deviceProtector = new TestDeviceProtector();
         AccountAvailability.SetDebugOverride(true);
         var host = new AccountHost(new LoginView(), directory.FullName, new Uri("https://yinwyr.test"), _ => null, true,
@@ -2314,15 +2314,13 @@ internal static partial class Program
             Require(PrivacyChoice("Normal user").IsChecked != true && PrivacyChoice("High risk user").IsChecked != true,
                 "Signup requires an explicit privacy choice.");
             PrivacyChoice("High risk user").IsChecked = true;
-            Require(host.GetVisualDescendants().OfType<TextBlock>().Any(text =>
-                text.IsEffectivelyVisible && text.Text == "High risk setup is unavailable."),
-                "Signup explains why the High risk choice is unavailable.");
+            await SettleAsync(window);
+            Require(!host.GetVisualDescendants().OfType<TextBlock>().Any(text =>
+                text.IsEffectivelyVisible && text.Text?.Contains("unavailable", StringComparison.OrdinalIgnoreCase) == true),
+                "High risk signup shows no unavailable warning.");
             var create = host.GetVisualDescendants().OfType<Button>()
                 .Single(button => button.IsEffectivelyVisible && Equals(button.Content, "Create account"));
-            Require(!create.IsEnabled, "High risk signup cannot continue to a device-unlock vault.");
-            await ClickAsync("Create account");
-            Require(!Directory.EnumerateFiles(directory.FullName, "vault.*", SearchOption.AllDirectories).Any(),
-                "A blocked High risk signup leaves no vault.");
+            Require(create.IsEnabled, "High risk signup is enabled once selected.");
             await ClickAsync("Suggest another name");
             Require(Field("Display name").Text == "Mr. Smith", "Shuffle can use the title in the username.");
             Capture(window, captures, "enrollment-name-suggestion.png");

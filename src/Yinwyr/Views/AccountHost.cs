@@ -767,13 +767,11 @@ public sealed partial class AccountHost : UserControl
             Grid.SetColumn(shuffle, 1);
             nameRow.Children.Add(shuffle);
 
-            var saveRecovery = ConfirmCheck("Create optional recovery key");
+            var saveRecovery = ConfirmCheck("Recovery key (optional)");
             var error = ErrorNote();
             var create = Primary("Create account");
-            bool highRiskAvailable = Store().CanCreateExternalUnlock;
             using var artwork = AssetLoader.Open(new Uri("avares://Yinwyr/Assets/privacy-wolves.png"));
             var wolves = Bitmap.DecodeToWidth(artwork, 512);
-            const string highRiskUnavailable = "High risk setup is unavailable.";
             RadioButton PrivacyChoice(string label, int column)
             {
                 var title = Note(label);
@@ -847,8 +845,8 @@ public sealed partial class AccountHost : UserControl
 
             void UpdatePrivacyChoice()
             {
-                create.IsEnabled = restrictActivity == false || (restrictActivity == true && highRiskAvailable);
-                error.Text = restrictActivity == true && !highRiskAvailable ? highRiskUnavailable : "";
+                create.IsEnabled = restrictActivity is not null;
+                error.Text = "";
             }
             var back = Link("Back");
 
@@ -1260,8 +1258,6 @@ public sealed partial class AccountHost : UserControl
     {
         if (!CanEnroll() || origin is null) throw new CryptographicException("Enrollment is unavailable.");
         var store = Store();
-        if (restrictActivity && !store.CanCreateExternalUnlock)
-            throw new EntryException("High risk setup is unavailable.");
 
         IVaultKeyProtector? signupAdminProtector = null;
         bool useOverride = false;
