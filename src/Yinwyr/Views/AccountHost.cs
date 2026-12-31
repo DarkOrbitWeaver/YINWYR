@@ -1304,7 +1304,7 @@ public sealed partial class AccountHost : UserControl
             ? ConfirmRecoveryAsync
             : (_, _) => Task.FromResult(true);
         SetProgressStep("Setting up your Alpha device…");
-        try { await lifecycle.RegisterAsync(handle, name, label, password, adminProtector, confirmRecovery, ct); }
+        try { await lifecycle.RegisterAsync(handle, name, label, password, adminProtector, confirmRecovery, ct, enableRecoveryKey: createRecoveryKey); }
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
         {
             ct.ThrowIfCancellationRequested();

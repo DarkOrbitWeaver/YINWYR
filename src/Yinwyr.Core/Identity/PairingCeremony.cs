@@ -181,7 +181,7 @@ public static class PairingCeremony
         var returned=VerifyApprovalReturn(authenticatedReturn,link.AccountId,ComputeRequestCommitment(request),predecessor.AdminPublicKey);
         predecessor.ApplySuccessor(log[index]);
         var current=ControlChainState.ReplayLog(log);
-        if (!returned.RootFingerprint.AsSpan().SequenceEqual(RecoveryKeyCodec.ComputeRootFingerprint(predecessor.RecoveryPublicKey)) ||
+        if (!returned.RootFingerprint.AsSpan().SequenceEqual(RecoveryKeyCodec.ComputeRootFingerprint(predecessor.RootIdentityMaterial)) ||
             !returned.RosterDigest.AsSpan().SequenceEqual(predecessor.ComputeRosterDigest()) ||
             returned.SyncEnabledOnAccount!=predecessor.SyncEnabled ||
             !returned.AdmissionDigest.AsSpan().SequenceEqual(digest) ||

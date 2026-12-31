@@ -38,7 +38,10 @@ async function verifyRootRecord(cose: Uint8Array, recovery: boolean): Promise<Pa
       !(payload instanceof Uint8Array) || !keyLength(signature, 2420)) invalid();
 
   const fields = decodeCborIntMap(payload);
-  if (!exactKeys(fields, [1,2,3,4,5,6,7,8,9,10,14,15,16,17]) ||
+  const noRecovery = fields.get(21) === true;
+  if (fields.has(21) && (recovery || !noRecovery)) invalid();
+  const expectedKeys = noRecovery ? [1,2,3,4,5,6,7,8,9,10,14,15,16,17,21] : [1,2,3,4,5,6,7,8,9,10,14,15,16,17];
+  if (!exactKeys(fields, expectedKeys) ||
       fields.get(1) !== (recovery ? 9 : 1) || fields.get(4) !== 0 ||
       !keyLength(fields.get(5), recovery ? 48 : 0) || fields.get(6) !== 1 ||
       fields.get(14) !== false || fields.get(15) !== 0 ||
@@ -46,7 +49,7 @@ async function verifyRootRecord(cose: Uint8Array, recovery: boolean): Promise<Pa
           typeof fields.get(16) !== "number" || !Number.isSafeInteger(fields.get(16)) || (fields.get(16) as number) < 1 :
           fields.get(3) !== 1 || fields.get(16) !== 0) ||
       typeof fields.get(17) !== "number" || !Number.isSafeInteger(fields.get(17)) || (fields.get(17) as number) < 0 ||
-      !keyLength(fields.get(2), 32) || !keyLength(fields.get(7), 1312) || !keyLength(fields.get(8), 1312)) invalid();
+      !keyLength(fields.get(2), 32) || !keyLength(fields.get(7), noRecovery ? 0 : 1312) || !keyLength(fields.get(8), 1312)) invalid();
   const device = fields.get(10);
   if (!(device instanceof Map) || !exactKeys(device, [1,2,3,4,5,6]) ||
       !keyLength(device.get(1), 16) || typeof device.get(2) !== "string" ||
@@ -57,7 +60,9 @@ async function verifyRootRecord(cose: Uint8Array, recovery: boolean): Promise<Pa
   if (!(service instanceof Uint8Array) || service.length > 128 || service.length < 65) invalid();
 
   const parsed = parseCoseControlStructure(cose);
-  const roles = [parsed.recoveryPub, parsed.adminPub, device.get(4) as Uint8Array, device.get(5) as Uint8Array];
+  const roles = noRecovery
+    ? [parsed.adminPub, device.get(4) as Uint8Array, device.get(5) as Uint8Array]
+    : [parsed.recoveryPub, parsed.adminPub, device.get(4) as Uint8Array, device.get(5) as Uint8Array];
   for (let i = 0; i < roles.length; i++)
     for (let j = i + 1; j < roles.length; j++)
       if (constantTimeEqual(roles[i]!, roles[j]!)) invalid();
@@ -76,7 +81,8 @@ async function verifyRootRecord(cose: Uint8Array, recovery: boolean): Promise<Pa
   let verified: boolean;
   try {
     // Cloudflare Web Crypto implements FIPS 204 pure ML-DSA with the default empty context.
-    const key = await crypto.subtle.importKey("raw-public", parsed.recoveryPub, "ML-DSA-44", false, ["verify"]);
+    const signerPub = noRecovery ? parsed.adminPub : parsed.recoveryPub;
+    const key = await crypto.subtle.importKey("raw-public", signerPub, "ML-DSA-44", false, ["verify"]);
     verified = await crypto.subtle.verify("ML-DSA-44", key, signature, signed);
   } catch {
     throw new ApiError(503, "genesis_verifier_unavailable", "Account signature verification is unavailable.");

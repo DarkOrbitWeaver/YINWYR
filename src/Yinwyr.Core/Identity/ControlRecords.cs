@@ -48,7 +48,8 @@ public sealed record ControlPayload(
     long IssuedAtUnixSeconds,
     byte[]? MailboxCapabilityHash = null,
     int? DiscoveryMode = null,
-    bool? EraseLocal = null);
+    bool? EraseLocal = null,
+    bool? NoRecovery = null);
 
 public static class ControlRecordCodec
 {
@@ -86,12 +87,44 @@ public static class ControlRecordCodec
         return SignControl(recoveryPrivateSeed, payload);
     }
 
+    public static byte[] SignGenesisNoRecovery(
+        byte[] adminPrivateSeed,
+        byte[] adminPublicKey,
+        byte[] accountId,
+        string handle,
+        DeviceIdentityRecord firstDevice,
+        long issuedAtUnixSeconds)
+    {
+        var payload = new ControlPayload(
+            CurrentSchemaVersion,
+            ControlRecordType.Genesis,
+            accountId,
+            RecoveryGeneration: 1,
+            Sequence: 0,
+            PreviousDigest: [],
+            CurrentProtocolFloor,
+            RecoveryPublicKey: [],
+            adminPublicKey,
+            HandleRules.NormalizeAndValidate(handle),
+            firstDevice,
+            null, null, null,
+            SyncEnabled: false,
+            SyncGeneration: 0,
+            DeletionFloor: 0,
+            issuedAtUnixSeconds,
+            NoRecovery: true);
+
+        return SignControl(adminPrivateSeed, payload);
+    }
+
     public static byte[] SignAdminAction(
         byte[] adminPrivateSeed,
         ControlPayload payload)
     {
         if (payload.Operation is ControlRecordType.Genesis or ControlRecordType.RecoveryReset)
-            throw new ArgumentException("Genesis and RecoveryReset require the offline recovery key.", nameof(payload));
+            throw new ArgumentException("Genesis and RecoveryReset require their dedicated signing paths.", nameof(payload));
+        if (payload.NoRecovery == true && payload.RecoveryPublicKey.Length != 0)
+            throw new ArgumentException("NoRecovery records cannot carry a recovery key.", nameof(payload));
         return SignControl(adminPrivateSeed, payload);
     }
 
@@ -210,7 +243,8 @@ public static class ControlRecordCodec
             return false;
 
         byte[] aad = BuildExternalAad(candidate.AccountId);
-        if (!CoseControl.TryVerifyAndUnwrap(coseRecordBytes, candidate.RecoveryPublicKey, ControlPurpose, CurrentSchemaVersion, out _, out _, aad))
+        byte[] genesisSigner = candidate.NoRecovery == true ? candidate.AdminPublicKey : candidate.RecoveryPublicKey;
+        if (!CoseControl.TryVerifyAndUnwrap(coseRecordBytes, genesisSigner, ControlPurpose, CurrentSchemaVersion, out _, out _, aad))
             return false;
 
         payload = candidate;
@@ -283,6 +317,8 @@ public static class ControlRecordCodec
             entries.Add((CborCanonicalWriter.EncodeInt(19), CborCanonicalWriter.EncodeInt(p.DiscoveryMode.Value)));
         if (p.EraseLocal == true)
             entries.Add((CborCanonicalWriter.EncodeInt(20), CborCanonicalWriter.EncodeBool(true)));
+        if (p.NoRecovery == true)
+            entries.Add((CborCanonicalWriter.EncodeInt(21), CborCanonicalWriter.EncodeBool(true)));
 
         using var w = new CborCanonicalWriter();
         w.WriteCanonicalMap(entries.ToArray());
@@ -307,6 +343,7 @@ public static class ControlRecordCodec
             bool? syncEnabled = null;
             int? discoveryMode = null;
             bool? eraseLocal = null;
+            bool? noRecovery = null;
             bool sawSyncGen = false, sawDelFloor = false;
             long issuedAt = 0;
             bool sawOp = false, sawRecGen = false, sawSeq = false, sawFloor = false, sawIssued = false;
@@ -341,17 +378,22 @@ public static class ControlRecordCodec
                     case 18: mailboxHash = r.ReadBytes(32).ToArray(); break;
                     case 19: discoveryMode = r.ReadInt32(); break;
                     case 20: eraseLocal = r.ReadBool(); break;
+                    case 21: noRecovery = r.ReadBool(); break;
                     default: return false;
                 }
             }
 
             r.EnsureConsumed();
 
+            bool isNoRecovery = noRecovery == true;
+            if (noRecovery.HasValue && !isNoRecovery)
+                return false;
             if (!sawOp || !sawRecGen || !sawSeq || !sawFloor || !sawIssued ||
                 accountId is null || accountId.Length != 32 ||
                 prevDigest is null ||
-                recPub is null || recPub.Length != SignaturePrimitives.MlDsa44PublicKeySize ||
+                recPub is null || recPub.Length != (isNoRecovery ? 0 : SignaturePrimitives.MlDsa44PublicKeySize) ||
                 adminPub is null || adminPub.Length != SignaturePrimitives.MlDsa44PublicKeySize ||
+                (isNoRecovery && op == ControlRecordType.RecoveryReset) ||
                 handle is null || !HandleRules.IsValidNormalized(handle) || HandleRules.IsReservedHandle(handle) ||
                 (op == ControlRecordType.AddDevice ? mailboxHash is not { Length: 32 } || mailboxHash.All(b => b == 0) : mailboxHash is not null))
                 return false;
@@ -382,7 +424,7 @@ public static class ControlRecordCodec
             payload = new ControlPayload(
                 CurrentSchemaVersion, op, accountId, recGen, seq, prevDigest, protoFloor,
                 recPub, adminPub, handle, dev, revDev, newAdmin, acceptSig,
-                syncEnabled, sawSyncGen ? syncGen : null, sawDelFloor ? delFloor : null, issuedAt, mailboxHash, discoveryMode, eraseLocal);
+                syncEnabled, sawSyncGen ? syncGen : null, sawDelFloor ? delFloor : null, issuedAt, mailboxHash, discoveryMode, eraseLocal, noRecovery);
             return true;
         }
         catch (InvalidDataException)

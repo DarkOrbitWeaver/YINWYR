@@ -15,6 +15,10 @@ public sealed class ControlChainState
 
     public byte[] AccountId { get; }
     public byte[] RecoveryPublicKey { get; }
+    public bool NoRecovery { get; }
+    public byte[] GenesisDigest { get; }
+    // Unique, immutable root identity bytes for fingerprints/safety codes even when recovery is disabled.
+    public byte[] RootIdentityMaterial => NoRecovery ? GenesisDigest : RecoveryPublicKey;
     public byte[] AdminPublicKey { get; private set; }
     public string Handle { get; private set; }
     public ulong RecoveryGeneration { get; private set; }
@@ -35,6 +39,8 @@ public sealed class ControlChainState
     private ControlChainState(ControlPayload genesis, byte[] genesisDigest)
     {
         AccountId = genesis.AccountId.ToArray();
+        NoRecovery = genesis.NoRecovery == true;
+        GenesisDigest = genesisDigest.ToArray();
         RecoveryPublicKey = genesis.RecoveryPublicKey.ToArray();
         AdminPublicKey = genesis.AdminPublicKey.ToArray();
         Handle = genesis.Handle;
@@ -46,11 +52,11 @@ public sealed class ControlChainState
         SyncGeneration = genesis.SyncGeneration ?? 0;
         DeletionFloor = genesis.DeletionFloor ?? 0;
         seenDigests[(RecoveryGeneration, Sequence)] = genesisDigest;
-        acceptedSigners[(RecoveryGeneration, Sequence)] = RecoveryPublicKey.ToArray();
+        acceptedSigners[(RecoveryGeneration, Sequence)] = NoRecovery ? AdminPublicKey.ToArray() : RecoveryPublicKey.ToArray();
 
         if (genesis.TargetDevice is null)
             throw new InvalidDataException("Genesis missing initial device.");
-        if (RecoveryPublicKey.AsSpan().SequenceEqual(AdminPublicKey))
+        if (!NoRecovery && RecoveryPublicKey.AsSpan().SequenceEqual(AdminPublicKey))
             throw new InvalidDataException("Recovery and administrator keys must be separate.");
         EnsureNoRoleKeyReuse(genesis.TargetDevice);
         string initialId = Convert.ToHexString(genesis.TargetDevice.DeviceId);
@@ -131,7 +137,8 @@ public sealed class ControlChainState
             !verified.PreviousDigest.AsSpan().SequenceEqual(HeadDigest))
             throw new InvalidDataException("Control record does not chain from current head.");
 
-        if (!verified.RecoveryPublicKey.AsSpan().SequenceEqual(RecoveryPublicKey) ||
+        if ((verified.NoRecovery == true) != NoRecovery ||
+            !verified.RecoveryPublicKey.AsSpan().SequenceEqual(RecoveryPublicKey) ||
             !verified.AdminPublicKey.AsSpan().SequenceEqual(AdminPublicKey))
             throw new InvalidDataException("Ordinary control record must bind the current authority keys.");
         if (verified.Operation != ControlRecordType.RenameHandle && verified.Handle != Handle)
@@ -149,6 +156,8 @@ public sealed class ControlChainState
 
     private ControlPayload ApplyRecoveryReset(ReadOnlySpan<byte> coseRecordBytes, byte[] digest)
     {
+        if (NoRecovery)
+            throw new InvalidDataException("Recovery is permanently disabled for this account.");
         if (!ControlRecordCodec.TryVerifyWithSigner(coseRecordBytes, AccountId, RecoveryPublicKey, out var verified))
             throw new InvalidDataException("RecoveryReset signature invalid.");
 
@@ -228,7 +237,7 @@ public sealed class ControlChainState
             case ControlRecordType.TransferAdmin:
                 byte[] newAdmin = p.NewAdminPublicKey ?? throw new InvalidDataException("TransferAdmin missing NewAdminPublicKey.");
                 byte[] acceptSig = p.NewAdminAcceptanceSignature ?? throw new InvalidDataException("TransferAdmin missing acceptance signature.");
-                if (newAdmin.AsSpan().SequenceEqual(RecoveryPublicKey) || newAdmin.AsSpan().SequenceEqual(AdminPublicKey) ||
+                if ((!NoRecovery && newAdmin.AsSpan().SequenceEqual(RecoveryPublicKey)) || newAdmin.AsSpan().SequenceEqual(AdminPublicKey) ||
                     activeDevices.Values.Any(d => newAdmin.AsSpan().SequenceEqual(d.MlsSigningMlDsa44PublicKey) ||
                         newAdmin.AsSpan().SequenceEqual(d.ArchiveWriterMlDsa44PublicKey)))
                     throw new InvalidDataException("New administrator must have a distinct key.");

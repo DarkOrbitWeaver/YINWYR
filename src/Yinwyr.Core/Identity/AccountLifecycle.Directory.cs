@@ -152,7 +152,7 @@ public sealed partial class AccountLifecycle
             new ControlPayload(ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.RenameHandle,
                 chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence+1), chain.HeadDigest,
                 chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, handle,
-                null,null,null,null,null,null,null,now), token).ConfigureAwait(false);
+                null,null,null,null,null,null,null,now, NoRecovery: chain.NoRecovery ? true : null), token).ConfigureAwait(false);
     }, ct);
 
     // DiscoveryMode 1 hides the account from handle lookup (invite-only);
@@ -164,7 +164,7 @@ public sealed partial class AccountLifecycle
             new ControlPayload(ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.SetDiscoveryMode,
                 chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence+1), chain.HeadDigest,
                 chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
-                null,null,null,null,null,null,null,now, DiscoveryMode: inviteOnly ? 1 : 0), token).ConfigureAwait(false);
+                null,null,null,null,null,null,null,now, DiscoveryMode: inviteOnly ? 1 : 0, NoRecovery: chain.NoRecovery ? true : null), token).ConfigureAwait(false);
     }, ct);
 
     public Task<WitnessedDirectory> RevokeDeviceAsync(byte[] deviceId, IVaultKeyProtector adminProtector,
@@ -228,7 +228,7 @@ public sealed partial class AccountLifecycle
             ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.RevokeDevice,
             chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence + 1), chain.HeadDigest,
             chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
-            null, target, null, null, null, null, null, now, EraseLocal: eraseLocal ? true : null);
+            null, target, null, null, null, null, null, now, EraseLocal: eraseLocal ? true : null, NoRecovery: chain.NoRecovery ? true : null);
         void SavePending(byte[] seed, byte[] record, ControlChainState state) =>
             vault.SavePendingRevocation(target, record);
         var updated = adminSeed is null
@@ -268,12 +268,12 @@ public sealed partial class AccountLifecycle
             return new ControlPayload(ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.AddDevice,
                 chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence+1), chain.HeadDigest,
                 chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
-                device,null,null,null,null,null,null,now,link.MailboxCapabilityHash);
+                device,null,null,null,null,null,null,now,link.MailboxCapabilityHash, NoRecovery: chain.NoRecovery ? true : null);
         }, token, (seed, record, candidate) =>
         {
             admission = SHA384.HashData(record);
             approval = PairingCeremony.EncodeAndSignApprovalReturn(seed, candidate.AccountId,
-                PairingCeremony.ComputeRequestCommitment(request), candidate.RecoveryPublicKey,
+                PairingCeremony.ComputeRequestCommitment(request), candidate.RootIdentityMaterial,
                 candidate.AdminPublicKey, candidate.ComputeRosterDigest(), admission, candidate.SyncEnabled);
             vault.SavePendingApproval(PairingCeremony.ComputeRequestCommitment(request), record, approval);
         }).ConfigureAwait(false);

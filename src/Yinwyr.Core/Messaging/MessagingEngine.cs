@@ -233,7 +233,7 @@ public sealed class MessagingEngine
         {
             var contact = vault.FindContact(peerAccountId);
             if (account.IsRetired || account.IsFrozenEquivocation || contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
-                !contact.RecoveryPublicKey.AsSpan().SequenceEqual(initial.PeerChain.RecoveryPublicKey) ||
+                !contact.RecoveryPublicKey.AsSpan().SequenceEqual(initial.PeerChain.RootIdentityMaterial) ||
                 !MatchesDirectChat(account, initial.OwnChain, initial.PeerChain, peerAccountId, groupId) ||
                 !initial.OwnProof.IsCurrentFor(initial.OwnChain, now) || !initial.PeerProof.IsCurrentFor(initial.PeerChain, now) ||
                 initial.OwnProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||
@@ -359,7 +359,7 @@ public sealed class MessagingEngine
             if (DescribeTrustRefusal(contact?.Trust) is { } refusal)
                 return new SendOutcome("", contact is null || contact.Trust == FriendTrustState.Blocked
                     ? MessageDeliveryState.Failed : MessageDeliveryState.WaitingProof, refusal);
-            if (!contact!.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RecoveryPublicKey))
+            if (!contact!.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RootIdentityMaterial))
                 return new SendOutcome("", MessageDeliveryState.Failed, IdentityMismatchNote);
             foreach (var device in peerChain.ActiveDevices)
             {
@@ -464,7 +464,7 @@ public sealed class MessagingEngine
             var conversation = new StoredConversation(chatId, peerAccountId, groupId, false, false, false, nowUnixSeconds);
             var authority = new DirectAuthorityGuard(
                 account.AccountId, ownChain.HeadDigest, peerChain.AccountId, peerChain.HeadDigest,
-                peerChain.RecoveryPublicKey, ownProof.WitnessTimestamp, peerProof.WitnessTimestamp);
+                peerChain.RootIdentityMaterial, ownProof.WitnessTimestamp, peerProof.WitnessTimestamp);
             if (kind is ApplicationEventKind.TextMessage or ApplicationEventKind.TextAttachment or ApplicationEventKind.FileAttachment)
             {
                 bool isAttachment = kind != ApplicationEventKind.TextMessage;
@@ -588,7 +588,7 @@ public sealed class MessagingEngine
             account = vault.LoadAccountState();
             var contact = vault.FindContact(peerChain.AccountId);
             if (account is null || contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
-                !contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RecoveryPublicKey) ||
+                !contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RootIdentityMaterial) ||
                 !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds) ||
                 ownProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||
                 !MatchesDurablePeerAuthority(vault, peerChain, peerProof))
@@ -639,7 +639,7 @@ public sealed class MessagingEngine
             account.OwnDeviceId, receipt.EventId, receipt.TargetEventId, nowUnixSeconds)).ToArray();
         vault.CommitReceiptAttempts(attempts, waiting.Count, loaded.Session, nowUnixSeconds, new DirectAuthorityGuard(
             account.AccountId, ownChain.HeadDigest, peerChain.AccountId, peerChain.HeadDigest,
-            peerChain.RecoveryPublicKey, ownProof.WitnessTimestamp, peerProof.WitnessTimestamp), loaded.Token);
+            peerChain.RootIdentityMaterial, ownProof.WitnessTimestamp, peerProof.WitnessTimestamp), loaded.Token);
     }
 
     public async Task<int> ReceivePendingAsync(
@@ -730,7 +730,7 @@ public sealed class MessagingEngine
             {
                 var contact = vault.FindContact(p.PeerChain.AccountId);
                 if (contact is null) continue;
-                if (!contact.RecoveryPublicKey.AsSpan().SequenceEqual(p.PeerChain.RecoveryPublicKey)) continue;
+                if (!contact.RecoveryPublicKey.AsSpan().SequenceEqual(p.PeerChain.RootIdentityMaterial)) continue;
                 if (!MatchesDirectChat(initialAccount, ownChain, p.PeerChain, contact.AccountId, p.GroupId)) continue;
                 if (!p.PeerProof.IsCurrentFor(p.PeerChain, nowUnixSeconds)) continue;
                 if (!MatchesDurablePeerAuthority(vault, p.PeerChain, p.PeerProof)) continue;
@@ -859,7 +859,7 @@ public sealed class MessagingEngine
                     currentAcct = vault.LoadAccountState();
                     var contact = vault.FindContact(peerCtx.PeerChain.AccountId);
                     if (currentAcct is null || contact is null ||
-                        !contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerCtx.PeerChain.RecoveryPublicKey) ||
+                        !contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerCtx.PeerChain.RootIdentityMaterial) ||
                         !MatchesDirectChat(currentAcct, ownChain, peerCtx.PeerChain, contact.AccountId, envGroupId) ||
                         !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) ||
                         !peerCtx.PeerProof.IsCurrentFor(peerCtx.PeerChain, nowUnixSeconds) ||
@@ -1106,7 +1106,7 @@ public sealed class MessagingEngine
                         var authority = new DirectAuthorityGuard(
                             currentAcct.AccountId, ownChain.HeadDigest,
                             peerCtx.PeerChain.AccountId, peerCtx.PeerChain.HeadDigest,
-                            peerCtx.PeerChain.RecoveryPublicKey,
+                            peerCtx.PeerChain.RootIdentityMaterial,
                             ownProof.WitnessTimestamp, peerCtx.PeerProof.WitnessTimestamp);
                         var token = loaded.Token;
                         try
@@ -1626,7 +1626,7 @@ public sealed class MessagingEngine
                 account = vault.LoadAccountState();
                 var contact = vault.FindContact(peerChain.AccountId);
                 if (account is null || contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
-                    !contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RecoveryPublicKey) ||
+                    !contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RootIdentityMaterial) ||
                     !MatchesDirectChat(account, ownChain, peerChain, peerChain.AccountId, attempt.GroupId) ||
                     !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds) ||
                     ownProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||

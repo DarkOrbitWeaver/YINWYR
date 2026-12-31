@@ -98,7 +98,7 @@ public sealed partial class EncryptedVault
                     """;
                 check.Parameters.AddWithValue("$peer",peer.AccountId);
                 using var r=check.ExecuteReader();
-                if(!r.Read()||!((byte[])r[0]).AsSpan().SequenceEqual(peer.RecoveryPublicKey)||
+                if(!r.Read()||!((byte[])r[0]).AsSpan().SequenceEqual(peer.RootIdentityMaterial)||
                     (FriendTrustState)r.GetInt64(1) is not (FriendTrustState.Verified or FriendTrustState.Pinned)||
                     !((byte[])r[2]).AsSpan().SequenceEqual(own.AccountId)||
                     !((byte[])r[3]).AsSpan().SequenceEqual(own.HeadDigest)||r.GetInt64(4)!=0||r.GetInt64(5)!=0)

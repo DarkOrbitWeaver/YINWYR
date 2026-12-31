@@ -182,7 +182,7 @@ public sealed partial class AccountLifecycle
                 var claimed = ControlChainState.ReplayLog(await wire.LookupControlLogAsync(item.SenderId, null, token).ConfigureAwait(false));
                 // A stranger gets a contact entry here only for a record they really signed for this account.
                 if (!DirectIntroductionRecordCodec.IsFrom(item.Record, own.Chain.AccountId, claimed)) return true;
-                byte[] fingerprint = RecoveryKeyCodec.ComputeRootFingerprint(contact?.RecoveryPublicKey ?? claimed.RecoveryPublicKey);
+                byte[] fingerprint = RecoveryKeyCodec.ComputeRootFingerprint(contact?.RecoveryPublicKey ?? claimed.RootIdentityMaterial);
                 peer = await FetchPeerDirectoryAsync(item.SenderId, fingerprint, false, token, newPersonPin: true).ConfigureAwait(false);
             }
             EnsureContactProofs(own, peer);

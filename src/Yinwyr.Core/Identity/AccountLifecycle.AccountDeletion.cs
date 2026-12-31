@@ -156,7 +156,7 @@ public sealed partial class AccountLifecycle
                 chain.AdminPublicKey,
                 chain.Handle,
                 null, null, null, null, null, null, null,
-                now);
+                now, NoRecovery: chain.NoRecovery ? true : null);
             record = ControlRecordCodec.SignAdminAction(seed, payload);
             var candidate = ControlChainState.ReplayLog(vault.LoadControlLog());
             if (!candidate.HeadDigest.AsSpan().SequenceEqual(chain.HeadDigest))

@@ -14,7 +14,7 @@ public sealed partial class AccountLifecycle
             if (!own.OwnDeviceActive)
                 throw new CryptographicException("Own device authority unavailable.");
             var (code, _) = await wire.CreateInviteAsync(days, maxUses, token).ConfigureAwait(false);
-            return InviteCodeCodec.Encode(code, RecoveryKeyCodec.ComputeRootFingerprint(own.Chain.RecoveryPublicKey));
+            return InviteCodeCodec.Encode(code, RecoveryKeyCodec.ComputeRootFingerprint(own.Chain.RootIdentityMaterial));
         }, ct);
 
     public Task<bool> RevokeInviteCodeAsync(string codeText, CancellationToken ct = default) =>

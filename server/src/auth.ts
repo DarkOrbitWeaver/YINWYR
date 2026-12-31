@@ -195,6 +195,8 @@ export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: nu
   refuseRemovedDevice(credential);
   await admit?.();
 
+  if (credential.recovery_pub.byteLength === 0)
+    throw new ApiError(403, "recovery_disabled", "Recovery is disabled for this account.");
   if (!await verifyMlDsa44(new Uint8Array(credential.recovery_pub), recoverySig,
     encodeCbor(["yinwyr-password-reset-proof-v1", nonce, binding]),
     "recovery_verifier_unavailable", "Recovery verification is unavailable.")) {

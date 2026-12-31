@@ -76,10 +76,13 @@ export async function verifyControlSuccessor(
     2:[10,18], 3:[11], 4:[12,13], 5:[], 6:[14,15], 7:[14,15,16], 8:[], 10:[19]
   };
   const base = [1,2,3,4,5,6,7,8,9,17];
-  const needed = [...base, ...required[op]!];
+  const noRecovery = current.recovery_pub.byteLength === 0;
+  const needed = [...base, ...required[op]!, ...(noRecovery ? [21] : [])];
   const allowed = new Set([...needed, ...(op === 6 ? [16] : []), ...(op === 3 ? [20] : [])]);
   if (needed.some(k => !f.has(k)) || [...f.keys()].some(k => !allowed.has(k))) invalid();
-  if (!bytes(f.get(2),32) || !bytes(f.get(5),48) || !bytes(f.get(7),1312) || !bytes(f.get(8),1312) ||
+  if (noRecovery && f.get(21) !== true) invalid();
+  if (!noRecovery && f.has(21)) invalid();
+  if (!bytes(f.get(2),32) || !bytes(f.get(5),48) || !bytes(f.get(7), noRecovery ? 0 : 1312) || !bytes(f.get(8),1312) ||
       !natural(f.get(3)) || !natural(f.get(4)) || !natural(f.get(17)) || f.get(6) !== 1) invalid();
 
   const parsed = parseCoseControlStructure(cose);
@@ -95,7 +98,9 @@ export async function verifyControlSuccessor(
   if (!await verifyMlDsa44(admin, signature, encodeCbor(["Signature1", protectedBytes, aad, payload]), "control_verifier_unavailable", "Control signature verification unavailable."))
     throw new ApiError(403, "invalid_control_signature", "Administrator signature rejected.");
 
-  const roleKeys = [admin,recovery,...devices.flatMap(d => [new Uint8Array(d.mls_pub), new Uint8Array(d.archive_pub)])];
+  const roleKeys = noRecovery
+    ? [admin, ...devices.flatMap(d => [new Uint8Array(d.mls_pub), new Uint8Array(d.archive_pub)])]
+    : [admin, recovery, ...devices.flatMap(d => [new Uint8Array(d.mls_pub), new Uint8Array(d.archive_pub)])];
   switch (op) {
     case 2: {
       const d = f.get(10), cap = f.get(18);

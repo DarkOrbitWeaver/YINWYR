@@ -72,7 +72,7 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
 
     public Task RegisterAsync(string rawHandle, string displayName, string deviceLabel, string password,
         IVaultKeyProtector adminProtector, Func<string, CancellationToken, Task<bool>> confirmRecoverySaved,
-        CancellationToken ct = default) => RunAsync(async token =>
+        CancellationToken ct = default, bool enableRecoveryKey = true) => RunAsync(async token =>
     {
         if (vault.HasAccount() || vault.HasPendingDeviceLink())
             throw new InvalidOperationException("This installation already has an identity.");
@@ -94,8 +94,9 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         byte[] recovery = [], admin = [], mls = [], archive = [], servicePrivate = [], passwordKey = [];
         try
         {
-            byte[] recoveryPublic, adminPublic, mlsPublic, archivePublic;
-            (recovery, recoveryPublic) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+            byte[] recoveryPublic = [], adminPublic, mlsPublic, archivePublic;
+            if (enableRecoveryKey)
+                (recovery, recoveryPublic) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
             (admin, adminPublic) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
             (mls, mlsPublic) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
             (archive, archivePublic) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
@@ -104,12 +105,17 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
             byte[] servicePublic = service.ExportSubjectPublicKeyInfo();
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             var device = new DeviceIdentityRecord(deviceId, label, servicePublic, mlsPublic, archivePublic, now);
-            byte[] genesis = ControlRecordCodec.SignGenesis(recovery, recoveryPublic, accountId, adminPublic, handle, device, now);
+            byte[] genesis = enableRecoveryKey
+                ? ControlRecordCodec.SignGenesis(recovery, recoveryPublic, accountId, adminPublic, handle, device, now)
+                : ControlRecordCodec.SignGenesisNoRecovery(admin, adminPublic, accountId, handle, device, now);
             var chain = ControlChainState.FromGenesis(genesis);
-            if (!await confirmRecoverySaved(RecoveryKeyCodec.Encode(accountId, serviceOrigin, recoveryPublic, recovery), token)
-                    .ConfigureAwait(false))
-                throw new OperationCanceledException("Recovery record was not confirmed.");
-            CryptographicOperations.ZeroMemory(recovery);
+            if (enableRecoveryKey)
+            {
+                if (!await confirmRecoverySaved(RecoveryKeyCodec.Encode(accountId, serviceOrigin, recoveryPublic, recovery), token)
+                        .ConfigureAwait(false))
+                    throw new OperationCanceledException("Recovery record was not confirmed.");
+                CryptographicOperations.ZeroMemory(recovery);
+            }
             token.ThrowIfCancellationRequested();
 
             byte[] adminContext = [.. "yinwyr-admin-v1"u8, .. accountId, .. deviceId];

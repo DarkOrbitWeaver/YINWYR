@@ -286,7 +286,8 @@ public sealed class CloudSyncEngine
             SyncEnabled: true,
             SyncGeneration: nextGen,
             DeletionFloor: chain.DeletionFloor,
-            nowUnixSeconds);
+            nowUnixSeconds,
+            NoRecovery: chain.NoRecovery ? true : null);
 
         controlRecordBytes = ControlRecordCodec.SignAdminAction(adminPrivateSeed, payload);
         chain.ApplySuccessor(controlRecordBytes);
@@ -561,7 +562,8 @@ public sealed class CloudSyncEngine
             SyncEnabled: false,
             SyncGeneration: newFloor,
             DeletionFloor: newFloor,
-            nowUnixSeconds);
+            nowUnixSeconds,
+            NoRecovery: chain.NoRecovery ? true : null);
 
         byte[] controlBytes = ControlRecordCodec.SignAdminAction(adminPrivateSeed, payload);
         chain.ApplySuccessor(controlBytes);

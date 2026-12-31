@@ -33,7 +33,7 @@ public sealed partial class AccountLifecycle
             var chain=ControlChainState.ReplayLog(log);
             if(!chain.AccountId.AsSpan().SequenceEqual(id))
                 throw new CryptographicException("The directory returned a different account.");
-            return RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey);
+            return RecoveryKeyCodec.ComputeRootFingerprint(chain.RootIdentityMaterial);
         },ct);
     }
 
@@ -68,7 +68,7 @@ public sealed partial class AccountLifecycle
             var storedChain=ControlChainState.ReplayLog(storedLog);
             if(!storedChain.AccountId.AsSpan().SequenceEqual(peerId) ||
                 !storedChain.HeadDigest.AsSpan().SequenceEqual(checkpoint.HeadDigest) ||
-                !CryptographicOperations.FixedTimeEquals(RecoveryKeyCodec.ComputeRootFingerprint(storedChain.RecoveryPublicKey),fingerprint))
+                !CryptographicOperations.FixedTimeEquals(RecoveryKeyCodec.ComputeRootFingerprint(storedChain.RootIdentityMaterial),fingerprint))
                 return null;
             return storedChain;
         }
@@ -122,12 +122,12 @@ public sealed partial class AccountLifecycle
         var log=await wire.LookupControlLogAsync(peerId,null,ct).ConfigureAwait(false);
         var chain=ControlChainState.ReplayLog(log);
         if(!chain.AccountId.AsSpan().SequenceEqual(peerId) ||
-            !CryptographicOperations.FixedTimeEquals(RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey),fingerprint))
+            !CryptographicOperations.FixedTimeEquals(RecoveryKeyCodec.ComputeRootFingerprint(chain.RootIdentityMaterial),fingerprint))
             throw new ContactIdentityMismatchException("Contact identity does not match the verified fingerprint.");
         ulong acceptedGeneration = 1;
         if (checkpoint is { RecoveryGeneration: > 1 } &&
             vault.FindContact(peerId) is { } savedContact &&
-            savedContact.RecoveryPublicKey.AsSpan().SequenceEqual(chain.RecoveryPublicKey))
+            savedContact.RecoveryPublicKey.AsSpan().SequenceEqual(chain.RootIdentityMaterial))
             acceptedGeneration = checkpoint.RecoveryGeneration;
         RequireConfirmedRecoveryGeneration(chain, acceptedGeneration);
         byte[] nonce=RandomNumberGenerator.GetBytes(16);

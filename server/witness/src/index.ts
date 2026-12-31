@@ -208,6 +208,7 @@ async function verifyControlLog(accountId: Uint8Array, records: Uint8Array[]): P
 
   let recoveryPub: Uint8Array | null = null;
   let adminPub: Uint8Array | null = null;
+  let noRecovery = false;
   let gen = 0;
   let seq = 0;
   let prevDigest: Uint8Array = new Uint8Array(0);
@@ -254,21 +255,27 @@ async function verifyControlLog(accountId: Uint8Array, records: Uint8Array[]): P
     const recAdmin = f.get(8);
     const recDeletionFloor = f.get(16);
 
+    const recNoRecovery = f.get(21);
+    if (recNoRecovery !== undefined && recNoRecovery !== true) return null;
+    const isNoRecovery: boolean = i === 0 ? recNoRecovery === true : noRecovery;
+    if (i > 0 && isNoRecovery !== (recNoRecovery === true)) return null;
     if (!isNatural(op) || op < 1 || op > 10 || !isBytes(recAccount, 32) || !equalBytes(recAccount, accountId) ||
         !isNatural(recGen) || !isNatural(recSeq) || !(recPrev instanceof Uint8Array) || recFloorProto !== 1 ||
-        !isBytes(recRecovery, 1312) || !isBytes(recAdmin, 1312)) {
+        !isBytes(recRecovery, isNoRecovery ? 0 : 1312) || !isBytes(recAdmin, 1312)) {
       return null;
     }
 
     const sigStructure = encodeCbor(["Signature1", protectedBytes, aad, payload]);
 
     if (i === 0) {
-      if (op !== 1 || recGen !== 1 || recSeq !== 0 || recPrev.length !== 0 || equalBytes(recRecovery, recAdmin)) {
+      if (op !== 1 || recGen !== 1 || recSeq !== 0 || recPrev.length !== 0 || (!isNoRecovery && equalBytes(recRecovery, recAdmin))) {
         return null;
       }
       const genFloor = f.get(16);
       if (genFloor !== 0 || f.get(14) !== false || f.get(15) !== 0) return null;
-      if (!await verifyMlDsa44(recRecovery, signature, sigStructure)) return null;
+      const genesisSigner = isNoRecovery ? recAdmin : recRecovery;
+      if (!await verifyMlDsa44(genesisSigner, signature, sigStructure)) return null;
+      noRecovery = isNoRecovery;
       recoveryPub = recRecovery;
       adminPub = recAdmin;
       gen = 1;
@@ -281,6 +288,7 @@ async function verifyControlLog(accountId: Uint8Array, records: Uint8Array[]): P
       if (op === 1) return null;
 
       if (op === 9) {
+        if (noRecovery) return null;
         if (recGen !== gen + 1 || recSeq !== 0 || equalBytes(recAdmin, recoveryPub)) return null;
         if (!await verifyMlDsa44(recoveryPub, signature, sigStructure)) return null;
         if (recDeletionFloor !== undefined) {
@@ -297,7 +305,7 @@ async function verifyControlLog(accountId: Uint8Array, records: Uint8Array[]): P
         if (op === 4) {
           const nextAdmin = f.get(12);
           const acceptance = f.get(13);
-          if (!isBytes(nextAdmin, 1312) || !isBytes(acceptance, 2420) || equalBytes(nextAdmin, recoveryPub)) {
+          if (!isBytes(nextAdmin, 1312) || !isBytes(acceptance, 2420) || (!noRecovery && equalBytes(nextAdmin, recoveryPub))) {
             return null;
           }
           const acceptMsg = encodeCbor(new Map<number, CborValue>([

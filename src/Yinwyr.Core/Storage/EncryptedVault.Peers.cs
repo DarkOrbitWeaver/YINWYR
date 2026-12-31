@@ -47,7 +47,7 @@ public sealed partial class EncryptedVault
             log.Any(r=>r.Length is <1 or >MaxControlRecordBytes) || log.Sum(r=>(long)r.Length)>MaxControlLogBytes)
             throw new InvalidDataException("Invalid peer directory.");
         var chain=ControlChainState.ReplayLog(log);
-        byte[] root=RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey);
+        byte[] root=RecoveryKeyCodec.ComputeRootFingerprint(chain.RootIdentityMaterial);
         if(!CryptographicOperations.FixedTimeEquals(root,expectedFingerprint) || !proof.ConfirmsControlHead(chain,now))
             throw new CryptographicException("Peer identity or fresh witness proof does not match.");
         return RunWriteTransaction((conn,tx)=>
@@ -77,7 +77,7 @@ public sealed partial class EncryptedVault
             // The saved safety code no longer describes the directory. Replacing it is allowed only
             // through an explicit comparison, which is what allowNewPin marks. Every other refresh
             // path leaves the contact alone instead of silently adopting a new identity.
-            bool rootRotated=existing && !((byte[])row[0]).AsSpan().SequenceEqual(chain.RecoveryPublicKey);
+            bool rootRotated=existing && !((byte[])row[0]).AsSpan().SequenceEqual(chain.RootIdentityMaterial);
             if(existing && ((rootRotated && !allowNewPin) ||
                 (!refreshable && !(allowNewPin && (trust==FriendTrustState.IdentityChanged || rootRotated)) &&
                     !((allowNewPin || chain.IsRetired) && trust==FriendTrustState.IdentityChanged) &&
@@ -96,7 +96,7 @@ public sealed partial class EncryptedVault
                     VALUES($id,$root,$handle,$handle,$trust,NULL,NULL,$fp,NULL,$friend,$newperson,$now);
                     """;
                 insert.Parameters.AddWithValue("$id",chain.AccountId);
-                insert.Parameters.AddWithValue("$root",chain.RecoveryPublicKey);
+                insert.Parameters.AddWithValue("$root",chain.RootIdentityMaterial);
                 insert.Parameters.AddWithValue("$handle",chain.Handle);
                 insert.Parameters.AddWithValue("$trust",newPersonPin?(int)FriendTrustState.Pinned:(int)FriendTrustState.Verified);
                 insert.Parameters.AddWithValue("$friend",newPersonPin?0:1);
@@ -250,8 +250,8 @@ public sealed partial class EncryptedVault
                         is_new_person=0,updated_at=$now WHERE account_id=$id;
                     """;
                 repin.Parameters.AddWithValue("$id",chain.AccountId);
-                repin.Parameters.AddWithValue("$root",chain.RecoveryPublicKey);
-                repin.Parameters.AddWithValue("$fp",RecoveryKeyCodec.FormatFingerprintGroups(chain.RecoveryPublicKey));
+                repin.Parameters.AddWithValue("$root",chain.RootIdentityMaterial);
+                repin.Parameters.AddWithValue("$fp",RecoveryKeyCodec.FormatFingerprintGroups(root));
                 repin.Parameters.AddWithValue("$verified",(int)FriendTrustState.Verified);
                 repin.Parameters.AddWithValue("$now",now);
                 repin.ExecuteNonQuery();

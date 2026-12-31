@@ -172,7 +172,7 @@ public sealed partial class EncryptedVault
                     pauth.Parameters.AddWithValue("$peerId",peer.AccountId);
                     using var r=pauth.ExecuteReader();
                     if(!r.Read() || !((byte[])r[0]).AsSpan().SequenceEqual(peer.HeadDigest) ||
-                        !((byte[])r[2]).AsSpan().SequenceEqual(peer.RecoveryPublicKey) ||
+                        !((byte[])r[2]).AsSpan().SequenceEqual(peer.RootIdentityMaterial) ||
                         (FriendTrustState)r.GetInt64(3) is not (FriendTrustState.Verified or FriendTrustState.Pinned))
                         throw new InvalidOperationException("Group authority or epoch changed.");
                     peerWitnessTs=r.GetInt64(1);

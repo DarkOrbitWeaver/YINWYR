@@ -78,7 +78,7 @@ public sealed partial class EncryptedVault
                 using var r=check.ExecuteReader();
                 if(!r.Read() || !((byte[])r[0]).AsSpan().SequenceEqual(own.AccountId) ||
                     !((byte[])r[1]).AsSpan().SequenceEqual(own.HeadDigest) || r.GetInt64(2)!=0 || r.GetInt64(3)!=0 ||
-                    !((byte[])r[4]).AsSpan().SequenceEqual(peer.RecoveryPublicKey) ||
+                    !((byte[])r[4]).AsSpan().SequenceEqual(peer.RootIdentityMaterial) ||
                     (FriendTrustState)r.GetInt64(5) is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
                     !((byte[])r[6]).AsSpan().SequenceEqual(peer.HeadDigest))
                     throw new CryptographicException("Direct setup authority changed.");

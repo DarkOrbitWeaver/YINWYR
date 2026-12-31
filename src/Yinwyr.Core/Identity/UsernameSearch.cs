@@ -48,7 +48,7 @@ public static class UsernameSearch
             if (chain.AccountId.AsSpan().SequenceEqual(ownAccountId)) return new(UsernameSearchStatus.OwnAccount);
             if (chain.IsRetired) return new(UsernameSearchStatus.Closed);
             return new(UsernameSearchStatus.Found, chain.AccountId.ToArray(),
-                RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey), chain.Handle);
+                RecoveryKeyCodec.ComputeRootFingerprint(chain.RootIdentityMaterial), chain.Handle);
         }
         catch (ServiceBusyException ex)
         {

@@ -339,4 +339,53 @@ public sealed class IdentityAndFreshnessTests
         Assert.False(HandleRules.IsReservedDisplayName("Alice"));
         Assert.Throws<ReservedNameException>(() => HandleRules.ValidateDisplayName("YINWYR SUPPORT", 64));
     }
+
+    [Fact]
+    public void NoRecoveryGenesisUsesUniqueRootIdentityAndRejectsRecovery()
+    {
+        const long now = 1_700_000_050;
+        var (adminPriv1, adminPub1) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+        var (adminPriv2, adminPub2) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+        var (fakeRecPriv, fakeRecPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+        var dev1 = MakeDevice(out _, out _);
+        var dev2 = MakeDevice(out _, out _);
+        byte[] aid1 = RandomNumberGenerator.GetBytes(32);
+        byte[] aid2 = RandomNumberGenerator.GetBytes(32);
+
+        byte[] g1 = ControlRecordCodec.SignGenesisNoRecovery(adminPriv1, adminPub1, aid1, "alice", dev1, now);
+        byte[] g2 = ControlRecordCodec.SignGenesisNoRecovery(adminPriv2, adminPub2, aid2, "bob", dev2, now);
+        var c1 = ControlChainState.FromGenesis(g1);
+        var c2 = ControlChainState.FromGenesis(g2);
+
+        Assert.True(c1.NoRecovery);
+        Assert.Empty(c1.RecoveryPublicKey);
+        Assert.Equal(48, c1.RootIdentityMaterial.Length);
+        Assert.NotEqual(
+            RecoveryKeyCodec.ComputeRootFingerprint(c1.RootIdentityMaterial),
+            RecoveryKeyCodec.ComputeRootFingerprint(c2.RootIdentityMaterial));
+
+        // Successor with NoRecovery=true and empty recovery key succeeds.
+        byte[] renameOk = ControlRecordCodec.SignAdminAction(adminPriv1, new ControlPayload(
+            1, ControlRecordType.RenameHandle, aid1, 1, 1, c1.HeadDigest, 1, [], adminPub1,
+            "alice_two", null, null, null, null, null, null, null, now, NoRecovery: true));
+        c1.ApplySuccessor(renameOk);
+        Assert.Equal("alice_two", c1.Handle);
+
+        // Dropping NoRecovery on a successor is rejected.
+        byte[] dropFlag = ControlRecordCodec.SignAdminAction(adminPriv1, new ControlPayload(
+            1, ControlRecordType.RenameHandle, aid1, 1, 2, c1.HeadDigest, 1, fakeRecPub, adminPub1,
+            "alice_bad", null, null, null, null, null, null, null, now));
+        Assert.Throws<InvalidDataException>(() => c1.ApplySuccessor(dropFlag));
+
+        // RecoveryReset is permanently refused on a NoRecovery account.
+        var (newAdminPriv, newAdminPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+        Assert.NotNull(newAdminPriv);
+        byte[] badReset = ControlRecordCodec.SignRecoveryReset(fakeRecPriv, fakeRecPub, aid1, 2, c1.HeadDigest,
+            newAdminPub, "alice_two", MakeDevice(out _, out _), 1, now);
+        Assert.Throws<InvalidDataException>(() => c1.ApplySuccessor(badReset));
+
+        // Signing a NoRecovery genesis with the wrong key fails verification.
+        byte[] badGenesis = ControlRecordCodec.SignGenesisNoRecovery(adminPriv2, adminPub1, aid1, "alice", dev1, now);
+        Assert.Throws<InvalidDataException>(() => ControlChainState.FromGenesis(badGenesis));
+    }
 }
