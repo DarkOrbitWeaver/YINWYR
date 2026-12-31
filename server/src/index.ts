@@ -16,6 +16,7 @@ import {
   handleLinkDropSubmitRequest,
 } from "./link-drop.js";
 import { completeEnrollment } from "./enrollment.js";
+import { readRecoveryRequest, rejectRecoveryRequest } from "./recovery-delay.js";
 import { handleDeviceSession, handlePasswordReset, handlePasswordSignIn, handleAuthStart, handleAuthLogout, handleRevokeSelf, renewalAccount, requireSession, trySession } from "./auth.js";
 import { decodeCborIntMap } from "./cbor.js";
 import { sha256, toHex } from "./crypto.js";
@@ -109,7 +110,7 @@ export default {
           (["/v1/control","/v1/history/retire"].includes(url.pathname) && env.YINWYR_ENABLE_CONTROL !== "true") ||
           (url.pathname === "/v1/accounts" && env.YINWYR_ENABLE_ENROLLMENT !== "true") ||
           (url.pathname === "/v1/link/enroll" && (env.YINWYR_ENABLE_LINK !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
-          (url.pathname === "/v1/recovery/reset" && (env.YINWYR_ENABLE_CLEAN_DEVICE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
+          (url.pathname.startsWith("/v1/recovery/") && (env.YINWYR_ENABLE_CLEAN_DEVICE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
           (url.pathname.startsWith("/v1/link/drop/") && (env.YINWYR_ENABLE_LINK !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
           ((url.pathname.startsWith("/v1/owner/") || url.pathname==="/v1/inbox/sibling-put") && env.YINWYR_ENABLE_OWNER_RELAY!=="true")) {
         throw new ApiError(503, "authority_unavailable", "This feature is not enabled.");
@@ -213,6 +214,18 @@ export default {
           await enforceRouteRateLimit(env, request, "recovery", nowSec, 20);
           responseBytes = await completeEnrollment(env, body, nowSec, true, async () => { await charge("recovery"); });
           break;
+        case "/v1/recovery/status": {
+          const session = await requireSession(request, env, nowSec, true, body);
+          await chargeSession(session.accountId);
+          responseBytes = await readRecoveryRequest(env.YINWYR_ACCOUNTS, session, body);
+          break;
+        }
+        case "/v1/recovery/reject": {
+          const session = await requireSession(request, env, nowSec, true, body);
+          await chargeSession(session.accountId);
+          responseBytes = await rejectRecoveryRequest(env.YINWYR_ACCOUNTS, session, body, nowSec);
+          break;
+        }
         case "/v1/link/enroll":
           await enforceRouteRateLimit(env, request, "recovery", nowSec, 20);
           responseBytes = await completeLinkEnrollment(env, body, nowSec, async () => { await charge("recovery"); });

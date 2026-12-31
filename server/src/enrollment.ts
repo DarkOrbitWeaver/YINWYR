@@ -7,6 +7,7 @@ import { ApiError, Env, LIMITS } from "./types.js";
 import { closeWakeSockets } from "./auth.js";
 import { leaveCallsOnRevocation } from "./calls.js";
 import { requireControlLogRoom } from "./control.js";
+import { requireRecoveryWait } from "./recovery-delay.js";
 
 function invalid(): never {
   throw new ApiError(400, "invalid_enrollment", "Invalid account enrollment proof.");
@@ -230,14 +231,19 @@ async function completeRecovery(
       throw new ApiError(409, "recovery_conflict", "Recovery requires fresh device and administrator keys.");
   }
 
+  const requestId = await requireRecoveryWait(db, account, current.head_digest, binding, nowSec);
   try {
     await db.batch([
+      // This insert fails the entire transaction if cancellation won the race.
       db.prepare(`INSERT INTO control_log(account_id,recovery_generation,sequence,digest,cose_bytes,created_at)
         VALUES((SELECT a.account_id FROM accounts a JOIN challenges c ON c.account_id=a.account_id
+          JOIN recovery_requests r ON r.account_id=a.account_id
           WHERE a.account_id=? AND a.head_digest=? AND a.is_retired=0 AND c.challenge_id=?
-          AND c.ceremony='recover' AND c.used=0 AND c.expires_at>? AND c.registration_binding=?),?,0,?,?,?)`)
+          AND c.ceremony='recover' AND c.used=0 AND c.expires_at>? AND c.registration_binding=?
+          AND r.request_id=? AND r.predecessor=a.head_digest AND r.binding=c.registration_binding
+          AND r.ready_at<=? AND r.rejected_at IS NULL),?,0,?,?,?)`)
         .bind(account, current.head_digest, challengeId, nowSec, binding,
-          parsed.recoveryGeneration, headHex, genesis, nowSec),
+          requestId, nowSec, parsed.recoveryGeneration, headHex, genesis, nowSec),
       db.prepare("UPDATE accounts SET admin_pub=?,recovery_generation=?,sequence=0,head_digest=?,deletion_floor=?,sync_enabled=0,updated_at=? WHERE account_id=? AND head_digest=?")
         .bind(parsed.adminPub, parsed.recoveryGeneration, headHex, parsed.deletionFloor, nowSec, account, current.head_digest),
       db.prepare("UPDATE devices SET is_revoked=1 WHERE account_id=?").bind(account),
@@ -256,6 +262,7 @@ async function completeRecovery(
          WHERE pending_purges.history_floor < excluded.history_floor`
       ).bind(account, account, nowSec, nowSec, parsed.deletionFloor),
       db.prepare("UPDATE challenges SET used=1 WHERE account_id=? OR challenge_id=?").bind(account, challengeId),
+      db.prepare("DELETE FROM recovery_requests WHERE account_id=? AND request_id=?").bind(account, requestId),
       db.prepare("INSERT INTO devices(device_id,account_id,service_p256_pub,mls_pub,archive_pub,write_cap_hash,is_revoked,added_at) VALUES(?,?,?,?,?,?,0,?)")
         .bind(deviceHex, account, device.servicePub, device.mlsPub, device.archivePub, toHex(capHash), nowSec),
       db.prepare("INSERT INTO password_credentials(account_id,salt,iterations,verifier,updated_at) VALUES(?,?,?,?,?)")

@@ -9,6 +9,7 @@ import { requireControlLogRoom } from "../src/control.js";
 import { sha384, toHex } from "../src/crypto.js";
 import { completeEnrollment } from "../src/enrollment.js";
 import { handleGroupOrder } from "../src/group-order.js";
+import { readRecoveryRequest, RECOVERY_WAIT_SECONDS, rejectRecoveryRequest } from "../src/recovery-delay.js";
 import { purgeStaleRows } from "../src/retention.js";
 import { LIMITS } from "../src/types.js";
 
@@ -93,19 +94,60 @@ async function removeByRoster(env, db, bob) {
   await handleControlAdvance(env, { ...bob.session, deviceId: toHex(laptop), tokenHash: token }, fields(bob.account, head, record), NOW);
 }
 
-async function recover(env, db, bob) {
-  const { recovery, head } = await takeAuthority(db, bob);
-  const service = await p256(), salt = bytes(16), key = bytes(32), capability = bytes(32), nonce = bytes(32), id = crypto.randomUUID();
+async function recoveryAttempt(env, db, bob, { recovery, head }) {
+  const service = await p256(), salt = bytes(16), key = bytes(32), capability = bytes(32);
   const device = new Map([[1, bytes(16)], [2, "New phone"], [3, new Uint8Array(await crypto.subtle.exportKey("raw", service.publicKey))],
     [4, await pqPublic(await pq())], [5, await pqPublic(await pq())], [6, NOW]]);
   const reset = await signedRecord(recovery, bob.account, [[1, 9], [2, bob.account], [3, 2], [4, 0], [5, head], [6, 1],
     [7, await pqPublic(recovery)], [8, await pqPublic(await pq())], [9, "bob"], [10, device], [14, false], [15, 0], [16, 1], [17, NOW]]);
   const binding = await sha384(encodeCbor(["yinwyr-recovery-v2", reset, capability, salt, 600000, key]));
-  db.prepare("INSERT INTO challenges(challenge_id, ceremony, account_id, nonce, expires_at, used, registration_binding) VALUES (?, 'recover', ?, ?, ?, 0, ?)")
-    .run(id, bob.session.accountId, nonce, NOW + 60, binding);
-  await completeEnrollment(env, fields(id, reset, capability, key, salt, 600000,
-    await signP256(service, encodeCbor(["yinwyr-recovery-device-v1", nonce, binding]))), NOW, true);
+  return async now => {
+    const nonce = bytes(32), id = crypto.randomUUID();
+    db.prepare("INSERT INTO challenges(challenge_id, ceremony, account_id, nonce, expires_at, used, registration_binding) VALUES (?, 'recover', ?, ?, ?, 0, ?)")
+      .run(id, bob.session.accountId, nonce, now + 60, binding);
+    return completeEnrollment(env, fields(id, reset, capability, key, salt, 600000,
+      await signP256(service, encodeCbor(["yinwyr-recovery-device-v1", nonce, binding]))), now, true);
+  };
 }
+
+async function recover(env, db, bob) {
+  const attempt = await recoveryAttempt(env, db, bob, await takeAuthority(db, bob));
+  await expect(attempt(NOW)).rejects.toMatchObject({ code: "recovery_waiting", retryAfterSeconds: RECOVERY_WAIT_SECONDS });
+  await expect(attempt(NOW + RECOVERY_WAIT_SECONDS - 1)).rejects.toMatchObject({ code: "recovery_waiting", retryAfterSeconds: 1 });
+  await attempt(NOW + RECOVERY_WAIT_SECONDS);
+}
+
+it("an approved device can permanently reject recovery before the reset transaction", async () => {
+  using db = open();
+  const binding = directory(db);
+  const env = { YINWYR_ACCOUNTS: binding, YINWYR_ENABLE_CONTROL: "true", YINWYR_ENABLE_CLEAN_DEVICE_RECOVERY: "true" };
+  const bob = await person(db, "bob");
+  const authority = await takeAuthority(db, bob);
+  const attempt = await recoveryAttempt(env, db, bob, authority);
+  const alternate = await recoveryAttempt(env, db, bob, authority);
+  await expect(attempt(NOW)).rejects.toMatchObject({ code: "recovery_waiting" });
+  const status = decodeCborIntMap(await readRecoveryRequest(binding, bob.session, fields()));
+  expect(status.get(1)).toBe("waiting");
+  expect(status.get(3)).toBe(NOW + RECOVERY_WAIT_SECONDS);
+  const id = status.get(2);
+  const sessionFromUnlistedDevice = { ...bob.session, deviceId: toHex(bytes(16)) };
+  expect(decodeCborIntMap(await rejectRecoveryRequest(binding, sessionFromUnlistedDevice, fields(id), NOW)).get(1)).toBe(false);
+
+  const batch = binding.batch.bind(binding);
+  binding.batch = async statements => {
+    binding.batch = batch;
+    const rejected = await rejectRecoveryRequest(binding, bob.session, fields(id), NOW + RECOVERY_WAIT_SECONDS);
+    expect(decodeCborIntMap(rejected).get(1)).toBe(true);
+    return batch(statements);
+  };
+  await expect(attempt(NOW + RECOVERY_WAIT_SECONDS)).rejects.toMatchObject({ code: "recovery_conflict" });
+  expect(db.prepare("SELECT is_revoked FROM devices WHERE device_id=?").get(bob.session.deviceId).is_revoked).toBe(0);
+  expect(db.prepare("SELECT COUNT(*) AS n FROM control_log").get().n).toBe(0);
+  expect(db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n).toBe(0);
+  expect(decodeCborIntMap(await readRecoveryRequest(binding, bob.session, fields())).get(1)).toBe("rejected");
+  await expect(attempt(NOW + RECOVERY_WAIT_SECONDS + 1)).rejects.toMatchObject({ code: "recovery_rejected" });
+  await expect(alternate(NOW + RECOVERY_WAIT_SECONDS + 2)).rejects.toMatchObject({ code: "recovery_rejected" });
+});
 
 it.each([
   ["gives up its access", revokeSelf],
