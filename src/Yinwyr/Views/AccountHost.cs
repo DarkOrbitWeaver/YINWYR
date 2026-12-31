@@ -1359,23 +1359,43 @@ public sealed partial class AccountHost : UserControl
         if (stopped || stopping || operation is not null || locking is not null || !login.CanEnterPassword || !ReferenceEquals(Content, login))
             return;
         ClearLinkPage();
+        var useAlphaDevice = Store().CanUseDeviceUnlock;
         var recovery = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key", showLabel: true);
         var password = new PasswordInput("New password", AccountPassword.MaxLength, "New password", "new password", showLabel: true);
         var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password confirmation", showLabel: true);
         var error = ErrorNote();
         var submit = Primary("Reset password");
         var back = Link("Back");
+        var useRecoveryToggle = Link("Use recovery key instead");
+        bool usingAlpha = useAlphaDevice;
+
+        void UpdateMode()
+        {
+            recovery.IsVisible = !usingAlpha;
+            useRecoveryToggle.IsVisible = useAlphaDevice && usingAlpha;
+        }
+        UpdateMode();
+        useRecoveryToggle.Click += (_, _) =>
+        {
+            usingAlpha = false;
+            UpdateMode();
+            recovery.FocusInput();
+        };
 
         void Submit()
         {
-            string record = recovery.Text.Trim();
-            if (origin is null || !RecoveryKeyCodec.TryDecode(record, origin.GetLeftPart(UriPartial.Authority), out var decoded) || decoded is null)
+            string record = "";
+            if (!usingAlpha)
             {
-                error.Text = "That recovery key isn't valid for this service.";
-                recovery.FocusInput();
-                return;
+                record = recovery.Text.Trim();
+                if (origin is null || !RecoveryKeyCodec.TryDecode(record, origin.GetLeftPart(UriPartial.Authority), out var decoded) || decoded is null)
+                {
+                    error.Text = "That recovery key isn't valid for this service.";
+                    recovery.FocusInput();
+                    return;
+                }
+                decoded.Dispose();
             }
-            decoded.Dispose();
             AccountPasswordCheck check = AccountPassword.Validate(password.Text);
             if (!check.IsValid)
             {
@@ -1393,10 +1413,14 @@ public sealed partial class AccountHost : UserControl
                 return;
             }
             string newPassword = password.Text;
+            bool viaAlpha = usingAlpha;
             recovery.Clear();
             password.Clear();
             confirm.Clear();
-            Begin(ct => ResetPasswordAsync(record, newPassword, ct));
+            if (viaAlpha)
+                Begin(ct => ResetPasswordWithAlphaAsync(newPassword, ct));
+            else
+                Begin(ct => ResetPasswordAsync(record, newPassword, ct));
         }
 
         submit.Click += (_, _) => Submit();
@@ -1417,10 +1441,37 @@ public sealed partial class AccountHost : UserControl
             ShowEntry(ScreenProtectionUnavailable, allowAutoOpen: false);
             return;
         }
-        Content = Page("Reset password", "Use the recovery key from when you created your account.",
-            recovery, password, confirm, error, submit, back);
-        FocusEntryPage(recovery.FocusInput);
+        string subtitle = usingAlpha
+            ? "Confirm on this Alpha device to set a new password."
+            : "Use the recovery key from when you created your account.";
+        Content = Page("Reset password", subtitle,
+            recovery, password, confirm, error, submit, useRecoveryToggle, back);
+        FocusEntryPage(usingAlpha ? password.FocusInput : recovery.FocusInput);
         Touch();
+    }
+
+    private async Task ResetPasswordWithAlphaAsync(string newPassword, CancellationToken ct)
+    {
+        var store = Store();
+        if (!await CanOpenLocalAsync(store, ct) || !await Task.Run(() => store.CanUseDeviceUnlock, ct))
+            throw new EntryException("Use your recovery key or sign in with your password.");
+        SetProgressStep("Checking your Alpha device…");
+        EncryptedVault opened = await Task.Run(() => store.OpenDeviceAsync(ct), ct);
+        vault = opened;
+        ct.ThrowIfCancellationRequested();
+        lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+        try
+        {
+            await lifecycle.ResetPasswordWithAlphaAsync(newPassword, AdminProtector(), ct);
+        }
+        catch (HttpRequestException ex) when (ex is not DeviceRemovedException && ex.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            throw new EntryException("Couldn't reset your password on this device. Use your recovery key.");
+        }
+        ct.ThrowIfCancellationRequested();
+        store.SetSignedOut(false);
+        SetProgressStep("Opening your encrypted chats…");
+        await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
     }
 
     private async Task ResetPasswordAsync(string recoveryRecord, string newPassword, CancellationToken ct)

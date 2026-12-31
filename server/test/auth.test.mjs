@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { handleAuthStart, handlePasswordSignIn, handlePasswordReset, handleDeviceSession, renewalAccount, requireSession } from "../src/auth.js";
+import { handleAlphaPasswordReset, handleAuthStart, handlePasswordSignIn, handlePasswordReset, handleDeviceSession, renewalAccount, requireSession } from "../src/auth.js";
 import { handlePackagesUpload, handlePackageClaim } from "../src/accounts.js";
 import { encodeCbor, decodeCborIntMap } from "../src/cbor.js";
 import { sha256, sha384, toHex } from "../src/crypto.js";
@@ -432,6 +432,86 @@ it("a KeyPackage claim retry belongs to the account that made it", async () => {
       .rejects.toMatchObject({ status: 404, code: "no_packages" });
     await expect(handlePackageClaim(env, alice.session, encodeCbor(new Map([[1, bob.device], [2, random(8)]])), now + 1))
       .rejects.toMatchObject({ status: 400 });
+  } finally {
+    db.close();
+  }
+});
+
+it("alpha device resets the password without a recovery phrase and rejects bad proofs or revoked devices", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    loadDirectory(db);
+    const now = 1700000000;
+    const random = n => crypto.getRandomValues(new Uint8Array(n));
+    const account = random(32), device = random(16), salt = random(PASSWORD_SALT_BYTES), oldKey = random(32);
+    const newSalt = random(PASSWORD_SALT_BYTES), newKey = random(32);
+    const pair = () => crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const pub = async key => new Uint8Array(await crypto.subtle.exportKey("raw", key.publicKey));
+    const sign = async (key, data) => new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, data));
+    const service = await pair(), rogue = await pair();
+    const admin = await crypto.subtle.generateKey("ML-DSA-44", true, ["sign", "verify"]);
+    const adminPub = new Uint8Array(await crypto.subtle.exportKey("raw-public", admin.publicKey));
+    const signAdmin = async data => new Uint8Array(await crypto.subtle.sign("ML-DSA-44", admin.privateKey, data));
+
+    db.prepare("INSERT INTO accounts VALUES (?, 'alice', ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?, 0)").run(
+      toHex(account), random(32), adminPub, now
+    );
+    db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, 'cap', 0, ?)").run(
+      toHex(device), toHex(account), await pub(service), random(32), random(32), now
+    );
+    db.prepare("INSERT INTO password_credentials VALUES (?, ?, ?, ?, ?)").run(
+      toHex(account), salt, PASSWORD_ITERATIONS, await passwordVerifier(salt, PASSWORD_ITERATIONS, oldKey), now
+    );
+
+    const closed = [];
+    const env = {
+      YINWYR_ACCOUNTS: directory(db),
+      YINWYR_INBOX: { idFromName: name => name, get: id => ({ fetch: async () => { closed.push(id); return new Response(null, { status: 204 }); } }) },
+    };
+    const request = new Request("https://yinwyr.test");
+    const binding = await sha384(encodeCbor(["yinwyr-alpha-password-reset-v1", account, device, newSalt, PASSWORD_ITERATIONS, newKey]));
+
+    async function resetBody({ adminSig, deviceSig, deviceKey = service } = {}) {
+      const start = decodeCborIntMap(await handleAuthStart(request, env,
+        encodeCbor(new Map([[1, "reset-alpha"], [2, account], [3, binding]])), now));
+      const nonce = start.get(2);
+      const aSig = adminSig ?? await signAdmin(encodeCbor(["yinwyr-alpha-password-reset-admin-v1", nonce, binding]));
+      const dSig = deviceSig ?? await sign(deviceKey, encodeCbor(["yinwyr-alpha-password-reset-device-v1", nonce, binding]));
+      return encodeCbor(new Map([[1, start.get(1)], [2, account], [3, device], [4, newKey],
+        [5, newSalt], [6, PASSWORD_ITERATIONS], [7, aSig], [8, dSig]]));
+    }
+
+    await expect(handleAlphaPasswordReset(env, await resetBody({ adminSig: random(2420) }), now))
+      .rejects.toMatchObject({ status: 401 });
+    await expect(handleAlphaPasswordReset(env, await resetBody({ deviceKey: rogue }), now))
+      .rejects.toMatchObject({ status: 401 });
+
+    // Seed an existing session that must be invalidated by the reset.
+    db.prepare("INSERT INTO sessions VALUES ('old-session', ?, ?, 'linked', ?)").run(
+      toHex(account), toHex(device), now + 900
+    );
+    const valid = await resetBody();
+    const session = decodeCborIntMap(await handleAlphaPasswordReset(env, valid, now));
+    expect(session.get(2)).toBe("linked");
+    expect(db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE token_hash = 'old-session'").get().n).toBe(0);
+    expect(closed.length).toBeGreaterThan(0);
+
+    // Challenge replay fails.
+    await expect(handleAlphaPasswordReset(env, valid, now)).rejects.toMatchObject({ status: 401 });
+
+    // New password signs in; old password fails.
+    async function signInBody(keyBytes) {
+      const start = decodeCborIntMap(await handleAuthStart(request, env,
+        encodeCbor(new Map([[1, "login"], [2, account]])), now));
+      const transcript = encodeCbor(["yinwyr-password-login-v1", start.get(2), account, device, start.get(1)]);
+      return encodeCbor(new Map([[1, start.get(1)], [2, account], [3, device], [4, keyBytes], [5, await sign(service, transcript)]]));
+    }
+    await expect(handlePasswordSignIn(env, await signInBody(oldKey), now)).rejects.toMatchObject({ status: 401 });
+    await expect(handlePasswordSignIn(env, await signInBody(newKey), now)).resolves.toBeInstanceOf(Uint8Array);
+
+    // Revoked device cannot reset the password even with the admin key.
+    db.exec("UPDATE devices SET is_revoked = 1");
+    await expect(handleAlphaPasswordReset(env, await resetBody(), now)).rejects.toMatchObject({ status: 401 });
   } finally {
     db.close();
   }

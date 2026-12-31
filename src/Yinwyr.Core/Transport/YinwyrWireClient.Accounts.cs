@@ -85,6 +85,46 @@ public static class PasswordResetBinding
     }
 }
 
+public static class AlphaPasswordResetBinding
+{
+    public static byte[] Compute(byte[] accountId, byte[] deviceId, byte[] passwordSalt, int passwordIterations, byte[] passwordKey)
+    {
+        if (accountId.Length != 32 || deviceId.Length != 16 ||
+            passwordSalt.Length != AccountPassword.SaltLength || passwordIterations != AccountPassword.KdfIterations ||
+            passwordKey.Length != AccountPassword.KeyLength)
+            throw new ArgumentException("Invalid password reset binding.");
+        using var w = new CborCanonicalWriter();
+        w.WriteArrayHeader(6);
+        w.WriteText("yinwyr-alpha-password-reset-v1");
+        w.WriteBytes(accountId);
+        w.WriteBytes(deviceId);
+        w.WriteBytes(passwordSalt);
+        w.WriteInt(passwordIterations);
+        w.WriteBytes(passwordKey);
+        return SHA384.HashData(w.ToArray());
+    }
+
+    public static byte[] AdminProofMessage(AccountChallenge challenge, byte[] binding)
+    {
+        using var w = new CborCanonicalWriter();
+        w.WriteArrayHeader(3);
+        w.WriteText("yinwyr-alpha-password-reset-admin-v1");
+        w.WriteBytes(challenge.Nonce);
+        w.WriteBytes(binding);
+        return w.ToArray();
+    }
+
+    public static byte[] DeviceProofMessage(AccountChallenge challenge, byte[] binding)
+    {
+        using var w = new CborCanonicalWriter();
+        w.WriteArrayHeader(3);
+        w.WriteText("yinwyr-alpha-password-reset-device-v1");
+        w.WriteBytes(challenge.Nonce);
+        w.WriteBytes(binding);
+        return w.ToArray();
+    }
+}
+
 public sealed partial class YinwyrWireClient
 {
     public Task<AccountChallenge> BeginEnrollmentAsync(byte[] accountId, byte[] genesis, byte[] capabilityHash,
@@ -202,6 +242,32 @@ public sealed partial class YinwyrWireClient
 
     public Task<AccountChallenge> BeginPasswordResetAsync(byte[] accountId, byte[] binding, CancellationToken ct = default) =>
         BeginAccountChallengeAsync("reset", accountId, binding, ct);
+
+    public Task<AccountChallenge> BeginAlphaPasswordResetAsync(byte[] accountId, byte[] binding, CancellationToken ct = default) =>
+        BeginAccountChallengeAsync("reset-alpha", accountId, binding, ct);
+
+    public async Task<AccountSession> CompleteAlphaPasswordResetAsync(AccountChallenge challenge, byte[] accountId, byte[] deviceId,
+        byte[] passwordKey, byte[] passwordSalt, int passwordIterations, byte[] adminSignature, byte[] deviceSignature,
+        CancellationToken ct = default)
+    {
+        ValidateChallenge(challenge);
+        ValidatePasswordCredential(passwordKey, passwordSalt, passwordIterations);
+        if (accountId.Length != 32 || deviceId.Length != 16 ||
+            adminSignature.Length != SignaturePrimitives.MlDsa44SignatureSize || deviceSignature.Length != 64)
+            throw new ArgumentException("Invalid password reset proof.");
+        using var w = new CborCanonicalWriter();
+        w.WriteMapHeader(8);
+        w.WriteInt(1); w.WriteText(challenge.Id);
+        w.WriteInt(2); w.WriteBytes(accountId);
+        w.WriteInt(3); w.WriteBytes(deviceId);
+        w.WriteInt(4); w.WriteBytes(passwordKey);
+        w.WriteInt(5); w.WriteBytes(passwordSalt);
+        w.WriteInt(6); w.WriteInt(passwordIterations);
+        w.WriteInt(7); w.WriteBytes(adminSignature);
+        w.WriteInt(8); w.WriteBytes(deviceSignature);
+        byte[] body = await SendAccountRequestAsync("/v1/auth/password/reset-alpha", w.ToArray(), ct).ConfigureAwait(false);
+        return ParseSession(body);
+    }
 
     public async Task<AccountSession> CompletePasswordResetAsync(AccountChallenge challenge, byte[] accountId, byte[] deviceId,
         byte[] passwordKey, byte[] passwordSalt, int passwordIterations, byte[] recoverySignature, byte[] deviceSignature,

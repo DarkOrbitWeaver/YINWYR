@@ -232,6 +232,60 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         }
     }, ct);
 
+    // Replaces a forgotten service password directly from the Alpha approving device
+    // using its protected administrator key and device key. No recovery phrase needed.
+    public Task<bool> ResetPasswordWithAlphaAsync(string newPassword, IVaultKeyProtector adminProtector,
+        CancellationToken ct = default) => RunAsync(async token =>
+    {
+        var enrollment = vault.LoadEnrollment() ?? throw new InvalidOperationException("No local account enrollment.");
+        if (!enrollment.IsConfirmed) throw new InvalidOperationException("Finish setting up this account first.");
+        if (enrollment.ServiceOrigin != serviceOrigin)
+            throw new CryptographicException("Account belongs to a different service origin.");
+        AccountPasswordCheck check = AccountPassword.Validate(newPassword);
+        if (!check.IsValid) throw new ArgumentException(check.ErrorMessage, nameof(newPassword));
+        if (!adminProtector.ProbeQualification().CanProtectPrivateKeys)
+            throw new CryptographicException("Administrator key custody unavailable.");
+
+        var account = vault.LoadAccountState() ?? throw new InvalidDataException("Missing local identity.");
+        byte[] passwordKey = [], adminSeed = [], wrappedAdmin = [], adminContext = [], passwordSalt = [];
+        try
+        {
+            RequireActive(account);
+            if (!account.IsApprovingDevice || account.WrappedAdminPrivateSeed is not { Length: > 0 })
+                throw new InvalidOperationException("Use your Alpha device to reset your password.");
+            wrappedAdmin = account.WrappedAdminPrivateSeed.ToArray();
+            adminContext = [.. "yinwyr-admin-v1"u8, .. account.AccountId, .. account.OwnDeviceId];
+            adminSeed = await adminProtector.UnwrapAsync(wrappedAdmin, adminContext, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+
+            passwordSalt = RandomNumberGenerator.GetBytes(AccountPassword.SaltLength);
+            passwordKey = await Task.Run(() => AccountPassword.DeriveKey(newPassword, passwordSalt), token).ConfigureAwait(false);
+            using var device = OpenDeviceKey(account);
+            byte[] binding = AlphaPasswordResetBinding.Compute(account.AccountId, account.OwnDeviceId, passwordSalt,
+                AccountPassword.KdfIterations, passwordKey);
+            var challenge = await wire.BeginAlphaPasswordResetAsync(account.AccountId, binding, token).ConfigureAwait(false);
+            byte[] adminSignature = SignaturePrimitives.Sign(SignatureAlgorithmKind.MlDsa44, adminSeed,
+                AlphaPasswordResetBinding.AdminProofMessage(challenge, binding));
+            byte[] deviceSignature = device.SignData(AlphaPasswordResetBinding.DeviceProofMessage(challenge, binding),
+                HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            var session = await wire.CompleteAlphaPasswordResetAsync(challenge, account.AccountId, account.OwnDeviceId,
+                passwordKey, passwordSalt, AccountPassword.KdfIterations, adminSignature, deviceSignature, token)
+                .ConfigureAwait(false);
+            vault.UpdatePasswordParameters(passwordSalt, AccountPassword.KdfIterations);
+            var updated = new StoredEnrollment(enrollment.ServiceOrigin, passwordSalt, AccountPassword.KdfIterations,
+                enrollment.InboxWriteCapability, true, true);
+            Activate(account, updated, session, true, token);
+            return true;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordKey);
+            CryptographicOperations.ZeroMemory(adminSeed);
+            CryptographicOperations.ZeroMemory(wrappedAdmin);
+            ClearAccountSecrets(account);
+        }
+    }, ct);
+
     // The recovery key can replace a forgotten service password from an active
     // local installation. It does not unlock or replace the local vault key.
     public Task<bool> ResetPasswordAsync(string recoveryRecord, string newPassword, CancellationToken ct = default) =>

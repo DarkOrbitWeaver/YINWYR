@@ -146,6 +146,7 @@ internal static class Program
                     () => { if (host is not null) host.HandleSystemLock(); },
                     () => { if (host is not null) host.HandleSystemUnlock(); });
                 var deviceKeyProtector = new WindowsDeviceKeyProtector();
+                var antiClusterKeyProtector = new WindowsAntiClusterKeyProtector();
                 var sensitiveClipboard = new WindowsSensitiveClipboard(() => window.TryGetPlatformHandle()?.Handle ?? nint.Zero);
                 bool screenProtected = false;
                 window.ChildWindowOpened += child =>
@@ -207,7 +208,8 @@ internal static class Program
                     readDesktopBehavior: ReadDesktopPrefs,
                     saveDesktopBehavior: SaveDesktopPrefs,
                     attachmentOpenDirectory: Path.Combine(productionRoot, "Cache", "OpenAttachments"),
-                    openAttachmentFile: OpenAttachmentFile);
+                    openAttachmentFile: OpenAttachmentFile,
+                    antiClusterKeyProtector: () => antiClusterKeyProtector);
                 window.SetView(host);
                 if (activation is not null)
                     activationWait = ThreadPool.RegisterWaitForSingleObject(activation, (_, _) => RestoreFromTray(),
