@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
+import { build } from "esbuild";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { decodeCborIntMap, encodeCbor } from "../src/cbor.ts";
 import witness from "../witness/src/index.ts";
 
@@ -59,22 +60,37 @@ function openEnv() {
 }
 
 it("signs eight fresh commitments with their own nonces", async () => {
-  const db = new DatabaseSync(":memory:");
-  db.exec(readFileSync(new URL("../witness/migrations/0001_witness.sql", import.meta.url), "utf8"));
-  const directory = {
-    prepare(sql) {
-      const statement = db.prepare(sql);
-      return { bind: (...args) => ({ run: async () => statement.run(...args), first: async () => statement.get(...args) }) };
-    },
-  };
   const makeKey = () => crypto.subtle.generateKey("ML-DSA-44", true, ["sign", "verify"]);
   const publicBytes = async key => new Uint8Array(await crypto.subtle.exportKey("raw-public", key.publicKey));
   const [recovery, admin, key] = await Promise.all([makeKey(), makeKey(), makeKey()]);
   const seed = Buffer.from(await crypto.subtle.exportKey("raw-seed", key.privateKey)).toString("base64");
   const header = encodeCbor(new Map([[1, -48], [2, [-65537, -65538]], [-65537, 1001], [-65538, 1]]));
   const entries = [];
-  const upstream = vi.spyOn(globalThis, "fetch");
+  const logs = new Map();
+  let lookups = 0;
+  const script = await build({ entryPoints: ["witness/src/index.ts"], bundle: true, format: "esm", write: false });
+  const options = await convertV4MiniflareOptions({
+    host: "127.0.0.1", port: 0,
+    workers: [{
+      name: "witness-check", modules: true, script: script.outputFiles[0].text,
+      compatibilityDate: "2026-12-01", compatibilityFlags: ["webcrypto_modern_algorithms"],
+      bindings: { YINWYR_MAIN_ORIGIN: "https://directory.test", YINWYR_WITNESS_SEED_B64: seed },
+      d1Databases: { YINWYR_WITNESS_DB: "witness-check-db" },
+      ratelimits: { YINWYR_WITNESS_BURST: { namespace_id: "20261227", simple: { limit: 60, period: 10 } } },
+      outboundService: async request => {
+        lookups++;
+        const fields = decodeCborIntMap(new Uint8Array(await request.arrayBuffer()));
+        const record = logs.get(Buffer.from(fields.get(1)).toString("hex"));
+        if (!record) return new Response(null, { status: 404 });
+        return new Response(encodeCbor(new Map([[1, [record]], [2, 1], [3, 0]])));
+      },
+    }],
+  });
+  const worker = new Miniflare(options);
   try {
+    const db = await worker.getD1Database("YINWYR_WITNESS_DB", "witness-check");
+    const migration = readFileSync(new URL("../witness/migrations/0001_witness.sql", import.meta.url), "utf8");
+    await db.prepare(migration.trim()).run();
     for (let i = 1; i <= 8; i++) {
       const account = new Uint8Array(32).fill(i);
       const nonce = new Uint8Array(16).fill(10 + i);
@@ -86,14 +102,17 @@ it("signs eight fresh commitments with their own nonces", async () => {
       const record = new Uint8Array([0xd2, ...encodeCbor([header, new Map(), payload, signature])]);
       const head = new Uint8Array(await crypto.subtle.digest("SHA-384", record));
       entries.push(new Map([[1, account], [2, head], [3, nonce]]));
-      upstream.mockResolvedValueOnce(new Response(encodeCbor(new Map([[1, [record]], [2, 1], [3, 0]]))));
+      logs.set(Buffer.from(account).toString("hex"), record);
     }
-    const env = { ...openEnv(), YINWYR_WITNESS_DB: directory, YINWYR_WITNESS_SEED_B64: seed };
-    const response = await witness.fetch(batchRequest(encodeCbor(new Map([[1, entries]]))), env);
+    const response = await worker.dispatchFetch("https://witness.test/v1/witness/heads", {
+      method: "POST", body: encodeCbor(new Map([[1, entries]])),
+      headers: { "Content-Type": "application/cbor", "CF-Connecting-IP": "192.0.2.9" },
+    });
     expect(response.status).toBe(200);
     const reply = decodeCborIntMap(new Uint8Array(await response.arrayBuffer())).get(1);
     expect(reply).toHaveLength(8);
-    expect(upstream).toHaveBeenCalledTimes(8);
+    expect(lookups).toBe(8);
+    expect((await db.prepare("SELECT COUNT(*) AS n FROM witness_heads").first()).n).toBe(8);
     for (const [i, item] of reply.entries()) {
       expect(item.get(1)).toBe(0);
       const proof = decodeCborIntMap(item.get(3));
@@ -107,8 +126,7 @@ it("signs eight fresh commitments with their own nonces", async () => {
       expect(await crypto.subtle.verify("ML-DSA-44", key.publicKey, proof.get(9), body)).toBe(true);
     }
   } finally {
-    upstream.mockRestore();
-    db.close();
+    await worker.dispose();
   }
 });
 
