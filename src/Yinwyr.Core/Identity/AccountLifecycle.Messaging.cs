@@ -194,6 +194,15 @@ public sealed partial class AccountLifecycle
             catch (SessionExpiredException)
             {
                 ClearSession();
+                // Revocation can land after the first directory read and before an inbox request.
+                var current = await TryReadDirectoryAfterRefusalAsync(token).ConfigureAwait(false);
+                if (current is { OwnDeviceActive: false })
+                    throw new DeviceRemovedException(current.Chain.IsRetired ? "This account was closed." : "This device was removed from your account.");
+                throw;
+            }
+            catch (DeviceRemovedException)
+            {
+                ClearSession();
                 throw;
             }
             catch (ServiceBusyException ex)

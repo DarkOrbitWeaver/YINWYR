@@ -170,25 +170,24 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
                 if (!CoseControl.TryExtractUnverifiedPayload(genesis, out _, out _, out byte[] raw, out _) ||
                     !ControlRecordCodec.TryDecodePayload(raw, out var payload))
                     throw new InvalidDataException("Pending enrollment record is invalid.");
-                AccountSession session;
                 if (payload.Operation == ControlRecordType.RecoveryReset)
                 {
-                    var challenge = await wire.BeginRecoveryAsync(account.AccountId, genesis, capabilityHash,
-                        passwordKey, enrollment.PasswordSalt, enrollment.PasswordIterations, token).ConfigureAwait(false);
-                    session = await wire.CompleteRecoveryAsync(challenge, genesis, capabilityHash, passwordKey,
-                        enrollment.PasswordSalt, enrollment.PasswordIterations, device, token).ConfigureAwait(false);
+                    // Sign-in can resolve a lost reply after recovery committed. It cannot submit another reset.
+                    var recovered = await ReadConfirmedRecoveryAsync(token).ConfigureAwait(false);
+                    try
+                    {
+                        var existingSession = await SendPasswordAsync().ConfigureAwait(false);
+                        Activate(recovered, enrollment, existingSession, true, token);
+                        vault.SetEnrollmentPrivacy(true);
+                    }
+                    finally { ClearAccountSecrets(recovered); }
+                    return true;
                 }
-                else
-                {
-                    var challenge = await wire.BeginEnrollmentAsync(account.AccountId, genesis, capabilityHash,
-                        passwordKey, enrollment.PasswordSalt, enrollment.PasswordIterations, token).ConfigureAwait(false);
-                    session = await wire.CompleteEnrollmentAsync(challenge, genesis, capabilityHash, passwordKey,
-                        enrollment.PasswordSalt, enrollment.PasswordIterations, device, token).ConfigureAwait(false);
-                }
+                var challenge = await wire.BeginEnrollmentAsync(account.AccountId, genesis, capabilityHash,
+                    passwordKey, enrollment.PasswordSalt, enrollment.PasswordIterations, token).ConfigureAwait(false);
+                var session = await wire.CompleteEnrollmentAsync(challenge, genesis, capabilityHash, passwordKey,
+                    enrollment.PasswordSalt, enrollment.PasswordIterations, device, token).ConfigureAwait(false);
                 Activate(account, enrollment, session, true, token);
-                if (payload.Operation == ControlRecordType.RecoveryReset)
-                    // Resumed recovery: same restrictive start as RecoverAccountAsync.
-                    vault.SetEnrollmentPrivacy(true);
                 return true;
             }
 
@@ -334,15 +333,18 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
     }
 
     // A refusal alone does not establish that the account was closed.
-    private async Task<bool> IsAccountClosedAsync(CancellationToken ct)
+    private async Task<bool> IsAccountClosedAsync(CancellationToken ct) =>
+        (await TryReadDirectoryAfterRefusalAsync(ct).ConfigureAwait(false))?.Chain.IsRetired == true;
+
+    private async Task<WitnessedDirectory?> TryReadDirectoryAfterRefusalAsync(CancellationToken ct)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromSeconds(3));
-        try { return (await RefreshDirectoryCoreAsync(budget.Token).ConfigureAwait(false)).Chain.IsRetired; }
+        try { return await RefreshDirectoryCoreAsync(budget.Token).ConfigureAwait(false); }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is (HttpRequestException or IOException or
             InvalidDataException or InvalidOperationException or CryptographicException or OperationCanceledException))
         {
-            return false;
+            return null;
         }
     }
 

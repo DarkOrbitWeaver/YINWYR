@@ -510,6 +510,32 @@ public sealed class FirstConversationTests
         Assert.Equal(16, service.PackagesLeft(requester.DeviceId));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SigningInAfterAnInterruptedRecoveryNeverSubmitsAnotherReset(bool committed)
+    {
+        using var service = new ContactServiceFixture();
+        await using var old = await service.CreateAccountAsync("retained");
+        await using var candidate = service.CreateUnusedInstallation();
+        const string password = "a new correct horse battery";
+        service.FailPath = "/v1/recovery/reset";
+        service.FailAfterStore = committed;
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            candidate.Lifecycle.RecoverAccountAsync(old.RecoveryKey, password, "Replacement", new ContactServiceFixture.PlainKeyProtector()));
+        service.FailPath = null;
+        service.Paths.Clear();
+
+        if (committed)
+            Assert.True(await candidate.Lifecycle.SignInAsync(password));
+        else
+            await Assert.ThrowsAsync<CryptographicException>(() => candidate.Lifecycle.SignInAsync(password));
+
+        Assert.Equal(committed, candidate.Vault.LoadEnrollment()!.IsConfirmed);
+        Assert.DoesNotContain("/v1/recovery/reset", service.Paths);
+        if (!committed) Assert.DoesNotContain("/v1/auth/finish", service.Paths);
+    }
+
     [Fact]
     public async Task TheSenderCanDeleteAnUploadedFile()
     {
@@ -826,6 +852,29 @@ public sealed class FirstConversationTests
         await Assert.ThrowsAsync<DeviceRemovedException>(() => old.Lifecycle.ResetPasswordAsync(old.RecoveryKey, "a third correct horse battery"));
         await Assert.ThrowsAsync<DeviceRemovedException>(() => old.Lifecycle.RenewSessionAsync());
         Assert.Empty(service.Paths);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SyncChecksWhetherAnExpiredSessionWasRevoked(bool revoked)
+    {
+        using var service = new ContactServiceFixture();
+        await using var owner = await service.CreateAccountAsync("mira");
+        await using var phone = await LinkAsync(service, owner);
+        service.BeforeRequest = async path =>
+        {
+            if (path != "/v1/introductions/list") return;
+            service.BeforeRequest = null;
+            if (revoked) await owner.Lifecycle.RevokeDeviceAsync(phone.DeviceId, new ContactServiceFixture.PlainKeyProtector());
+            service.EndSessions(phone.DeviceId);
+        };
+
+        if (revoked)
+            await Assert.ThrowsAsync<DeviceRemovedException>(() => phone.Lifecycle.SyncDirectInboxesAsync());
+        else
+            await Assert.ThrowsAsync<SessionExpiredException>(() => phone.Lifecycle.SyncDirectInboxesAsync());
+        Assert.Equal(revoked, phone.Vault.LoadAccountState()!.IsRetired);
     }
 
     [Fact]

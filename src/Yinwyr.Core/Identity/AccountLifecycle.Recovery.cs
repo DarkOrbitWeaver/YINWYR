@@ -71,9 +71,7 @@ public sealed partial class AccountLifecycle
                 await WitnessRecoveryPredecessorAsync(predecessor, proof.WitnessTimestamp, token).ConfigureAwait(false);
                 var session = await wire.CompleteRecoveryAsync(challenge, reset, capHash, passwordKey, passwordSalt,
                     AccountPassword.KdfIterations, service, token).ConfigureAwait(false);
-                var current = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-                if (!current.OwnDeviceActive) throw new CryptographicException("Recovery device authority unavailable.");
-                var updated = vault.LoadAccountState() ?? throw new InvalidDataException("Recovered account missing.");
+                var updated = await ReadConfirmedRecoveryAsync(token).ConfigureAwait(false);
                 try { Activate(updated, enrollment, session, true, token); }
                 finally { ClearAccountSecrets(updated); }
                 // Recovery cannot bring back privacy choices kept on other
@@ -89,6 +87,13 @@ public sealed partial class AccountLifecycle
         }
         return true;
     }, ct);
+
+    private async Task<StoredAccountState> ReadConfirmedRecoveryAsync(CancellationToken ct)
+    {
+        var current = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false);
+        if (!current.OwnDeviceActive) throw new CryptographicException("Recovery device could not be confirmed.");
+        return vault.LoadAccountState() ?? throw new InvalidDataException("Recovered account missing.");
+    }
 
     private async Task<FreshnessDecision> WitnessRecoveryPredecessorAsync(ControlChainState predecessor, long highWaterTimestamp, CancellationToken ct)
     {

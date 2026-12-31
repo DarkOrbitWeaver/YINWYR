@@ -57,6 +57,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     // Requests to this path fail as if the connection dropped, after the service stored them when AfterStore is set.
     internal string? FailPath { get; set; }
     internal bool FailAfterStore { get; set; }
+    internal Func<string, Task>? BeforeRequest { get; set; }
     // The witness answers for these accounts with an error, as it does while it is down or behind.
     internal byte[][] WitnessRefuses { get; set; } = [];
     internal byte[]? RateLimitedPeer { get; set; }
@@ -70,6 +71,16 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     internal List<string> Paths { get; } = [];
 
     internal int UploadCount => uploads.Count;
+
+    internal void EndSessions(byte[] device)
+    {
+        lock (sync)
+        {
+            string id = Hex(device);
+            foreach (string token in sessions.Where(x => x.Value.Device == id).Select(x => x.Key).ToArray())
+                sessions.Remove(token);
+        }
+    }
 
     internal int PackagesLeft(byte[] device)
     {
@@ -130,6 +141,16 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
         return new TestAccount(directory.FullName, key, vault, wire, lifecycle, lost.Id, vault.LoadAccountState()!.OwnDeviceId, lost.RecoveryKey);
     }
 
+    internal TestAccount CreateUnusedInstallation()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-unused-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+        var wire = new YinwyrWireClient(new Uri(Origin), this);
+        var lifecycle = new AccountLifecycle(vault, wire, Origin, new HttpFreshnessWitness(WitnessUri, witnessKey, handler: this));
+        return new TestAccount(directory.FullName, key, vault, wire, lifecycle, [], [], "");
+    }
+
     // A second device of the same account, through the whole link exchange.
     internal async Task<TestAccount> LinkDeviceAsync(TestAccount approver)
     {
@@ -171,6 +192,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     {
         byte[] body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken);
         string path = request.RequestUri!.AbsolutePath;
+        if (BeforeRequest is { } callback) await callback(path);
         string? token = request.Headers.Authorization?.Parameter;
         lock (sync)
         {
