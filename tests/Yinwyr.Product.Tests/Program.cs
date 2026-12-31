@@ -360,6 +360,44 @@ internal static partial class Program
         }
     }
 
+    private static async Task ExerciseChatSwipeBackAsync(MainWindow window, string? captures)
+    {
+        var shell = PreviewWorkspace.Create();
+        shell.BindChatSwipeBack();
+        window.Width = 410;
+        window.Height = 780;
+        window.SetView(shell);
+        await SettleAsync(window);
+        var search = shell.GetVisualDescendants().OfType<TextBox>()
+            .Single(t => t.PlaceholderText == "Search chats and friends");
+        shell.SelectConversation("mira");
+        await SettleAsync(window);
+        var chat = shell.GetVisualDescendants().OfType<ChatPane>().Single();
+        Require(chat.IsEffectivelyVisible && !search.IsEffectivelyVisible, "The compact chat covers the list.");
+        var start = chat.TranslatePoint(new Point(60, 155), window)!.Value;
+        var end = start + new Vector(220, 0);
+        var finger = new Finger(window);
+        finger.Press(start);
+        finger.Move(end, 80);
+        await SettleAsync(window);
+        Require(search.IsEffectivelyVisible && chat.IsEffectivelyVisible &&
+                chat.TranslatePoint(default, window)!.Value.X > 175,
+            "A drag reveals the same chat list while the chat follows the finger.");
+        Capture(window, captures, "chat-back-drag.png");
+        finger.Move(start, 480);
+        finger.Release(start, 600);
+        await Task.Delay(300);
+        Require(chat.IsEffectivelyVisible && !search.IsEffectivelyVisible, "Reversing the swipe keeps the chat open.");
+        finger = new Finger(window);
+        finger.Press(start);
+        finger.Move(end, 80);
+        finger.Release(end, 160);
+        await Task.Delay(300);
+        Require(search.IsEffectivelyVisible && !chat.IsEffectivelyVisible, "Committing the swipe returns to the chat list.");
+        window.Width = 1040;
+        window.Height = 720;
+    }
+
     private static async Task ExerciseTabSwipeAsync(MainWindow window, string? captures)
     {
         var shell = PreviewWorkspace.Create();
@@ -1223,6 +1261,7 @@ internal static partial class Program
                     return;
                 case "gestures":
                     await ExerciseChatSelectionAsync(window, captures);
+                    await ExerciseChatSwipeBackAsync(window, captures);
                     await ExerciseTabSwipeAsync(window, captures);
                     await ExercisePagerCatchAsync(window);
                     await ExerciseMomentumCatchAsync(window);
@@ -1328,6 +1367,7 @@ internal static partial class Program
                     throw new ArgumentException($"Unknown focused check '{focus}'.");
             }
         }
+        await ExerciseChatSwipeBackAsync(window, captures);
         await ExerciseTabSwipeAsync(window, captures);
         await ExerciseQrProfileAndAuditAsync(window, captures);
         await ExerciseChatSelectionAsync(window, captures);
@@ -2229,13 +2269,14 @@ internal static partial class Program
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-enrollment-");
         using var protector = new TestVaultProtector();
+        using var vaultProtector = new TestVaultProtector(qualified: false);
         using var deviceProtector = new TestDeviceProtector();
         AccountAvailability.SetDebugOverride(true);
         var host = new AccountHost(new LoginView(), directory.FullName, new Uri("https://yinwyr.test"), _ => null, true,
             deviceKeyProtector: () => deviceProtector,
             debugHooks: new AccountHost.DebugHooks
             {
-                OverrideProtector = _ => protector,
+                OverrideProtector = purpose => purpose == "vault" ? vaultProtector : protector,
                 CreateWitness = () => null,
                 CreateWireHandler = () => new SignupConflictHandler(),
                 AutoConfirmRecovery = true
@@ -8650,13 +8691,13 @@ internal static partial class Program
 
         public void Dispose() => CryptographicOperations.ZeroMemory(key);
     }
-    private sealed class TestVaultProtector : IVaultKeyProtector, IDisposable
+    private sealed class TestVaultProtector(bool qualified = true) : IVaultKeyProtector, IDisposable
     {
         private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
 
         public PlatformQualificationReport ProbeQualification() =>
             new(KeyProtectionKind.ExternalSecret, false, false, "Product test fixture",
-                IsExternalSecretProtectionQualified: true);
+                IsExternalSecretProtectionQualified: qualified);
 
         public Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct)
         {

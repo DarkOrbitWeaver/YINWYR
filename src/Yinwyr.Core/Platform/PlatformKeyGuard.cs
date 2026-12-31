@@ -9,7 +9,8 @@ public enum KeyProtectionKind
     AndroidStrongBoxKeystore = 4,
     ExternalSecret = 5,
     ExternalSecretAndHardware = 6,
-    DeviceLocalKey = 7
+    DeviceLocalKey = 7,
+    Passphrase = 8
 }
 
 public sealed record PlatformQualificationReport(
@@ -18,13 +19,15 @@ public sealed record PlatformQualificationReport(
     bool CanEnforceUserVerificationForDecrypt,
     string DiagnosticSummary,
     bool IsExternalSecretProtectionQualified = false,
-    bool IsDeviceLocalProtectionQualified = false)
+    bool IsDeviceLocalProtectionQualified = false,
+    bool IsPassphraseProtectionQualified = false)
 {
     public bool CanProtectKeys => ProtectionKind switch
     {
         KeyProtectionKind.ExternalSecret => !OperatingSystem.IsAndroid() && IsExternalSecretProtectionQualified,
         KeyProtectionKind.ExternalSecretAndHardware =>
             IsExternalSecretProtectionQualified && IsHardwareKeyCustodyReady && CanEnforceUserVerificationForDecrypt,
+        KeyProtectionKind.Passphrase => IsPassphraseProtectionQualified,
         _ => false
     };
 

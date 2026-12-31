@@ -103,7 +103,7 @@ public sealed partial class AppShellView : UserControl
     private CancellationTokenSource? statusBannerHide;
     private readonly bool UseCompactCallBanner;
     private bool callBannerHidden;
-    private readonly Grid workspaceGrid = new();
+    private readonly Grid workspaceGrid = new() { ClipToBounds = true };
     private readonly ColumnDefinition railCol = new(72, GridUnitType.Pixel);
     private readonly ColumnDefinition listCol = new(320, GridUnitType.Pixel);
     private readonly ColumnDefinition detailCol = new(1, GridUnitType.Star);
@@ -932,10 +932,7 @@ public sealed partial class AppShellView : UserControl
             Child = listGrid
         };
         if (OperatingSystem.IsAndroid())
-        {
             BindRootTabSwipe();
-            BindChatSwipeBack();
-        }
 
         // Empty detail surface
         emptyDetailTitle = new TextBlock
@@ -979,6 +976,7 @@ public sealed partial class AppShellView : UserControl
             ClipToBounds = OperatingSystem.IsAndroid(),
             Child = emptyDetailPane
         };
+        if (OperatingSystem.IsAndroid()) BindChatSwipeBack();
 
         workspaceGrid.ColumnDefinitions.Add(railCol);
         workspaceGrid.ColumnDefinitions.Add(listCol);
@@ -1632,6 +1630,7 @@ public sealed partial class AppShellView : UserControl
 
     private void StopNavigationMotion()
     {
+        chatSwipeBack?.Reset();
         ClearPageDrag();
         var motion = routeMotion;
         routeMotion = null;
@@ -1871,7 +1870,9 @@ public sealed partial class AppShellView : UserControl
 
     public void Back() => TryBack();
 
-    public bool TryBack()
+    public bool TryBack() => TryBack(fromChatSwipe: false);
+
+    private bool TryBack(bool fromChatSwipe)
     {
         if (callSurface.IsVisible) { MinimizeCall(); return true; }
         if (fullScreenOverlayScrim.IsVisible) { fullScreenOverlayDismiss?.Invoke(); return true; }
@@ -1897,7 +1898,7 @@ public sealed partial class AppShellView : UserControl
             compactDetailOpen = false;
             if (route == AppRoute.Friends) inspectorOpen = false;
             ProjectLayout();
-            if (OperatingSystem.IsAndroid())
+            if (OperatingSystem.IsAndroid() && !fromChatSwipe)
                 AnimateWorkspace(list: true, detail: false, -24, MotionPrefs.DialogIn(false), 1);
             return true;
         }
@@ -4259,10 +4260,13 @@ public sealed partial class AppShellView : UserControl
         };
 
         bool showDetailPane = (!Compact && hasDetail) || (Compact && compactDetailOpen && hasDetail);
+        bool listBehindChat = revealChatList && Compact && showDetailPane && route == AppRoute.Messages;
         bool desktopRail = !OperatingSystem.IsAndroid() && !Compact;
         railContainer.IsVisible = desktopRail;
         compactNavigation.IsVisible = (Compact || OperatingSystem.IsAndroid()) && (!Compact || !showDetailPane);
-        listContainer.IsVisible = !Compact || !showDetailPane;
+        listContainer.IsVisible = !Compact || !showDetailPane || listBehindChat;
+        listContainer.IsHitTestVisible = !listBehindChat;
+        Grid.SetColumn(detailContainer, listBehindChat ? 1 : 2);
         detailContainer.IsVisible = !Compact || showDetailPane;
         profileScrim.IsVisible = inspectorOpen;
         if (!inspectorOpen && sharedScrim.IsVisible) ClearSharedItems();
@@ -4311,8 +4315,8 @@ public sealed partial class AppShellView : UserControl
         if (Compact)
         {
             railCol.Width = new GridLength(0);
-            listCol.Width = showDetailPane ? new GridLength(0) : GridLength.Star;
-            detailCol.Width = showDetailPane ? GridLength.Star : new GridLength(0);
+            listCol.Width = showDetailPane && !listBehindChat ? new GridLength(0) : GridLength.Star;
+            detailCol.Width = showDetailPane && !listBehindChat ? GridLength.Star : new GridLength(0);
         }
         else
         {

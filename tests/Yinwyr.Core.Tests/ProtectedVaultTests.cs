@@ -138,6 +138,38 @@ public sealed class ProtectedVaultTests
     }
 
     [Fact]
+    public async Task RequiredUnlockVaultNeverCreatesAnOsOnlyEnvelope()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var external = new Protector { Authorized = false };
+        using var device = new Protector { Level = KeyProtectionKind.DeviceLocalKey };
+        try
+        {
+            var store = new ProtectedVault(root, external, device);
+            await Assert.ThrowsAsync<CryptographicException>(() => store.CreateWithRequiredUnlockKeyAsync());
+            Assert.Equal(VaultPresence.Absent, store.Presence);
+
+            external.Authorized = true;
+            using (var vault = await store.CreateWithRequiredUnlockKeyAsync())
+                Assert.Equal(AppLockMode.RequireUnlockKey, vault.ReadPrivacyPreferences().LockMode);
+
+            await Assert.ThrowsAsync<CryptographicException>(() => store.OpenDeviceAsync());
+            using var wrong = new Protector();
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => new ProtectedVault(root, wrong, device).OpenAsync());
+
+            using var opened = await store.OpenAsync();
+            Assert.Equal("ok", opened.VerifyIntegrity());
+            await Assert.ThrowsAsync<CryptographicException>(() => store.EnableDeviceUnlockAsync(opened));
+            Assert.True(store.HasExternalUnlock);
+            Assert.False(store.HasDeviceUnlock);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task DeviceOnlyVaultCreatesNoExternalEnvelopeAndSecureLockIsExplicit()
     {
         string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
@@ -184,8 +216,8 @@ public sealed class ProtectedVaultTests
             // Turning secure lock off restores the OS envelope and removes the external key.
             using (var vault = await store.OpenAsync())
             {
-                await store.EnableDeviceUnlockAsync(vault);
                 vault.SetLockMode(AppLockMode.Normal);
+                await store.EnableDeviceUnlockAsync(vault);
             }
             Assert.True(File.Exists(devicePath));
             Assert.False(File.Exists(keyPath));

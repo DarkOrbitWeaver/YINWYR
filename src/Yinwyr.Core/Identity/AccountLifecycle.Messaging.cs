@@ -1,3 +1,4 @@
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Messaging;
@@ -10,6 +11,32 @@ public sealed partial class AccountLifecycle
 {
     private const string MessageTooLong = "This message is too long. Shorten it and try again.";
     private int nextInboxBatch;
+
+    // Keeps only an already-connected wake WebSocket open after the vault locks.
+    // Neither the vault key, signing key, nor session token is retained by the handle.
+    public async Task<LockedWakeHandle?> OpenLockedWakeAsync(Action onWake, Action? onClosed = null,
+        CancellationToken ct = default)
+    {
+        ClientWebSocket? socket = null;
+        try
+        {
+            socket = await RunAsync(token =>
+            {
+                RequireServiceSession();
+                return Task.FromResult(wire.CreateWakeSocket());
+            }, ct).ConfigureAwait(false);
+            await wire.ConnectWakeSocketAsync(socket, ct).ConfigureAwait(false);
+            var handle = new LockedWakeHandle(socket, onWake, onClosed);
+            socket = null;
+            return handle;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or
+            System.Net.WebSockets.WebSocketException or HttpRequestException or IOException)
+        {
+            socket?.Dispose();
+            return null;
+        }
+    }
 
     public async Task ListenForInboxWakeAsync(Func<CancellationToken, Task> refresh, CancellationToken ct)
     {
@@ -505,4 +532,51 @@ public sealed partial class AccountLifecycle
 
     public Task<bool> RetryPendingTextSendAsync(string chatId,string eventId,CancellationToken ct=default) =>
         RunAsync(token=>Task.FromResult(vault.RetryPendingTextSend(chatId,eventId)),ct);
+}
+
+// Holds an already-connected wake WebSocket while a High risk vault is closed.
+// Keeps zero vault, signing, or session credentials in memory.
+public sealed class LockedWakeHandle : IDisposable
+{
+    private readonly ClientWebSocket socket;
+    private readonly CancellationTokenSource stop = new();
+    private int disposed;
+
+    internal LockedWakeHandle(ClientWebSocket socket, Action onWake, Action? onClosed)
+    {
+        this.socket = socket;
+        _ = RunAsync(onWake, onClosed);
+    }
+
+    private async Task RunAsync(Action onWake, Action? onClosed)
+    {
+        try
+        {
+            await YinwyrWireClient.ReadWakeSignalsAsync(socket, _ =>
+            {
+                onWake();
+                return Task.CompletedTask;
+            }, stop.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or ObjectDisposedException or IOException)
+        {
+        }
+        finally
+        {
+            socket.Dispose();
+            if (Interlocked.Exchange(ref disposed, 1) == 0)
+            {
+                stop.Dispose();
+                onClosed?.Invoke();
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        try { stop.Cancel(); } catch (ObjectDisposedException) { }
+        try { socket.Dispose(); } catch (ObjectDisposedException) { }
+        stop.Dispose();
+    }
 }

@@ -88,17 +88,24 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         }
         return false;
     }
-    public bool IsProtectionQualified => CanCreateDeviceUnlock || protector.ProbeQualification().CanProtectKeys;
+    public bool IsProtectionQualified => CanCreateDeviceUnlock || CanCreateExternalUnlock;
     public bool CanOpenExisting =>
         (File.Exists(DeviceDescriptorPath) && CanCreateDeviceUnlock) ||
         (File.Exists(DescriptorPath) && CanUseProtector(protector.ProbeQualification(), openingExisting: true));
     public bool HasDeviceUnlock => Presence == VaultPresence.Present && File.Exists(DeviceDescriptorPath);
     public bool HasExternalUnlock => Presence == VaultPresence.Present && File.Exists(DescriptorPath);
     public bool CanCreateDeviceUnlock => deviceKeyProtector?.ProbeQualification().CanProtectDeviceLocalKeys == true;
+    public bool CanCreateExternalUnlock => protector.ProbeQualification().CanProtectKeys;
     public bool CanUseDeviceUnlock => HasDeviceUnlock && CanCreateDeviceUnlock;
 
 
-    public async Task<EncryptedVault> CreateAsync(CancellationToken ct = default, bool enableDeviceUnlock = false)
+    public Task<EncryptedVault> CreateAsync(CancellationToken ct = default, bool enableDeviceUnlock = false) =>
+        CreateCoreAsync(enableDeviceUnlock, requireUnlockKey: false, ct);
+
+    public Task<EncryptedVault> CreateWithRequiredUnlockKeyAsync(CancellationToken ct = default) =>
+        CreateCoreAsync(enableDeviceUnlock: false, requireUnlockKey: true, ct);
+
+    private async Task<EncryptedVault> CreateCoreAsync(bool enableDeviceUnlock, bool requireUnlockKey, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         bool deviceProtected = enableDeviceUnlock && CanCreateDeviceUnlock;
@@ -133,6 +140,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
             using (File.Open(database, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
             reserved = true;
             vault = EncryptedVault.OpenOrCreate(database, key);
+            if (requireUnlockKey) vault.SetLockMode(AppLockMode.RequireUnlockKey);
 
             WriteDescriptorFile(descriptorTemporary, descriptorVersion, id, wrapped, ct);
             ct.ThrowIfCancellationRequested();
@@ -280,6 +288,8 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
             ct.ThrowIfCancellationRequested();
             if (!active.MatchesKey(key))
                 throw new CryptographicException("The unlock key does not match the open vault.");
+            if (active.ReadPrivacyPreferences().LockMode == AppLockMode.RequireUnlockKey)
+                throw new CryptographicException("This vault requires its saved unlock key.");
             if (!File.Exists(DeviceDescriptorPath))
                 await WriteDeviceDescriptorAsync(id, key, overwrite: true, ct).ConfigureAwait(false);
             if (File.Exists(DescriptorPath))

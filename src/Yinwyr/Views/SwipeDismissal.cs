@@ -18,6 +18,8 @@ internal sealed class SwipeDismissal
     private readonly Func<double, double, bool> shouldDismiss;
     private readonly Action dismiss;
     private readonly Func<bool> reduceMotion;
+    private readonly Action<bool>? showBehind;
+    private readonly Func<bool>? canKeepDragging;
     private TranslateTransform? offset;
     private IPointer? pointer;
     private Point start;
@@ -30,7 +32,8 @@ internal sealed class SwipeDismissal
     // card has travelled and its release speed, both positive toward dismissal.
     internal SwipeDismissal(Control surface, Control card, bool vertical, TimeSpan settle,
         Func<PointerPressedEventArgs, bool> canStart, Func<double, double, bool> shouldDismiss,
-        Action dismiss, Func<bool> reduceMotion)
+        Action dismiss, Func<bool> reduceMotion, Action<bool>? showBehind = null,
+        Func<bool>? canKeepDragging = null)
     {
         this.surface = surface;
         this.card = card;
@@ -40,6 +43,8 @@ internal sealed class SwipeDismissal
         this.shouldDismiss = shouldDismiss;
         this.dismiss = dismiss;
         this.reduceMotion = reduceMotion;
+        this.showBehind = showBehind;
+        this.canKeepDragging = canKeepDragging;
         surface.AddHandler(InputElement.PointerPressedEvent, OnPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
         surface.AddHandler(InputElement.PointerMovedEvent, OnMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
         surface.AddHandler(InputElement.PointerReleasedEvent, OnReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -54,8 +59,10 @@ internal sealed class SwipeDismissal
     {
         motion++;
         LetGo();
-        if (offset is not null && ReferenceEquals(card.RenderTransform, offset)) card.RenderTransform = null;
+        if (offset is null) return;
+        if (ReferenceEquals(card.RenderTransform, offset)) card.RenderTransform = null;
         offset = null;
+        showBehind?.Invoke(false);
     }
 
     private void OnPressed(object? sender, PointerPressedEventArgs e)
@@ -76,6 +83,7 @@ internal sealed class SwipeDismissal
     private void OnMoved(object? sender, PointerEventArgs e)
     {
         if (pointer != e.Pointer) return;
+        if (canKeepDragging?.Invoke() == false) { Reset(); return; }
         var delta = e.GetPosition(null) - start;
         double along = vertical ? delta.Y : delta.X;
         double across = Math.Abs(vertical ? delta.X : delta.Y);
@@ -105,6 +113,7 @@ internal sealed class SwipeDismissal
         LetGo();
         if (!dragged) return;
         e.Handled = true;
+        if (canKeepDragging?.Invoke() == false) { Reset(); return; }
         if (e.Timestamp > lastTime + 90) velocity = 0;
         // A fast flick can arrive as one coalesced move before release.
         else if (e.Timestamp > pressTime && e.Timestamp - pressTime <= 200 && along * velocity >= 0)
@@ -136,7 +145,11 @@ internal sealed class SwipeDismissal
 
     private void MoveTo(double position)
     {
-        if (offset is null) card.RenderTransform = offset = new TranslateTransform();
+        if (offset is null)
+        {
+            card.RenderTransform = offset = new TranslateTransform();
+            showBehind?.Invoke(true);
+        }
         if (vertical) offset.Y = position; else offset.X = position;
     }
 
@@ -155,7 +168,11 @@ internal sealed class SwipeDismissal
         void Frame(TimeSpan now)
         {
             if (generation != motion) return;
-            if (!card.IsAttachedToVisualTree() || !card.IsEffectivelyVisible) { Reset(); return; }
+            if (!card.IsAttachedToVisualTree() || !card.IsEffectivelyVisible || canKeepDragging?.Invoke() == false)
+            {
+                Reset();
+                return;
+            }
             started ??= now;
             double t = Math.Clamp((now - started.Value) / settle, 0, 1);
             MoveTo(from + (target - from) * (1 - Math.Pow(1 - t, 3)));

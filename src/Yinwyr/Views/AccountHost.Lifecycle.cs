@@ -162,6 +162,7 @@ public sealed partial class AccountHost
     {
         if (stopped || stopping || locking is not null) return;
         suppressAutoOpen = true;
+        StopLockedWake();
         ClearPendingDocumentSelection();
         notifications?.ClearAll();
         _ = ClearOwnedSensitiveClipboardAsync();
@@ -174,6 +175,7 @@ public sealed partial class AccountHost
     {
         if (stopped || stopping || locking is not null) return;
         suppressAutoOpen = true;
+        StopLockedWake();
         ClearPendingDocumentSelection();
         notifications?.ClearAll();
         _ = ClearOwnedSensitiveClipboardAsync();

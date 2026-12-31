@@ -37,6 +37,11 @@ public sealed partial class AccountHost
     private void UpdateBackgroundDeliveryState()
     {
         if (backgroundDelivery is null) return;
+        if (lockedWake is not null && vault is null && !stopped && !stopping)
+        {
+            backgroundDelivery.UpdateBackgroundDelivery(true, true, false);
+            return;
+        }
         bool active = !stopped && !stopping && vault is not null && shell is not null && lifecycle is not null;
         backgroundDelivery.UpdateBackgroundDelivery(active, shell?.NotificationsEnabled == true, lockMode == AppLockMode.Pin);
     }
@@ -97,7 +102,7 @@ public sealed partial class AccountHost
 
     private void RequestLockMode(AppLockMode target)
     {
-        if (!CanUseWorkspace() || target == lockMode) return;
+        if (!CanUseWorkspace() || lockMode == AppLockMode.RequireUnlockKey || target == lockMode) return;
         BeginWorkspace(ct => ChangeLockModeAsync(target, ct));
     }
 
@@ -245,7 +250,7 @@ public sealed partial class AccountHost
             privacy.ShowTypingIndicators && privacy.ShowGroupTypingIndicators;
         if (!groupTypingEnabled) SuspendGroupTyping();
         var store = Store();
-        shell?.SetPrivacyState(privacy, store.CanCreateDeviceUnlock,
+        shell?.SetPrivacyState(privacy, privacy.LockMode != AppLockMode.RequireUnlockKey && store.CanCreateDeviceUnlock,
             verifyDevice is not null && store.CanUseDeviceUnlock && privacy.LockMode != AppLockMode.RequireUnlockKey);
     }
 
@@ -436,10 +441,16 @@ public sealed partial class AccountHost
     // stays usable in Normal mode and still locks in PIN mode.
     public void HandleSystemLock()
     {
-        if (stopped || stopping || vault is null) return;
+        if (stopped || stopping) return;
+        platformContentHidden = true;
+        if (vault is null) return;
         if (exportingAttachments || verifyingDevicePresence) operationCancellation?.Cancel();
         _ = ClearOwnedSensitiveClipboardAsync();
-        platformContentHidden = true;
+        if (lockMode == AppLockMode.RequireUnlockKey)
+        {
+            _ = LockAsync();
+            return;
+        }
         SuspendGroupTyping();
         shell?.CancelWallpaperPicker();
         if (!pinLocked && lockMode == AppLockMode.Pin && shell is not null) EnterPinLock();
@@ -454,9 +465,10 @@ public sealed partial class AccountHost
 
     public void HandleSystemUnlock()
     {
-        if (stopped || stopping || vault is null || !platformContentHidden) return;
+        if (stopped || stopping || !platformContentHidden) return;
         platformContentHidden = false;
         ApplyPrivacySurfaces();
+        if (vault is null) return;
         bool foreground = isForeground?.Invoke() ?? false;
         if (incomingCall is not null)
         {
@@ -472,6 +484,11 @@ public sealed partial class AccountHost
     public void HandleAppBackground()
     {
         if (stopped || stopping || vault is null) return;
+        if (lockMode == AppLockMode.RequireUnlockKey)
+        {
+            _ = LockAsync();
+            return;
+        }
         SuspendGroupTyping();
         // Platform schedules a grace-period sensitive clipboard clear so users can leave to paste a recovery key.
         if (shell?.ActiveViewer is AttachmentImageView viewer) viewer.PauseForBackground();

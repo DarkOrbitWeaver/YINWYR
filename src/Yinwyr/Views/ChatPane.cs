@@ -2831,7 +2831,10 @@ internal sealed partial class ChatPane : UserControl
         if (current?.Id == chatId) { UpdateReplyBar(); UpdateSendButtonState(); }
     }
 
-    internal bool CanSwipeBack => selectedMessages.Count == 0 && !workspaceBusy && !IsEditingMessage;
+    internal bool CanSwipeBack => selectedMessages.Count == 0 && !workspaceBusy && !IsEditingMessage &&
+        !searchBar.IsVisible && !mobileAttachmentReview.IsVisible && !mediaLibraryLayer.IsVisible &&
+        !mobilePickerHost.IsVisible && emojiTarget is null &&
+        reactionPicker is not { IsOpen: true } && reactionDetails is not { IsOpen: true };
 
     private void AttachReplySwipe(Grid row, Border bubble, MessageEntry message)
     {

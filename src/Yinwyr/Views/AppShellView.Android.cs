@@ -399,14 +399,24 @@ public sealed partial class AppShellView
         top.RequestAnimationFrame(Frame);
     }
 
+    private SwipeDismissal? chatSwipeBack;
+    private bool revealChatList;
+
     internal void BindChatSwipeBack()
     {
-        bool CanLeave() => Compact && compactDetailOpen && ChatVisible && chatPane.CanSwipeBack &&
-            !inspectorOpen && !sheetScrim.IsVisible && !sharedScrim.IsVisible && !workspaceBusy;
-        _ = new SwipeDismissal(chatPane, chatPane, vertical: false, MotionPrefs.DialogOut(false),
+        if (chatSwipeBack is not null) return;
+        bool CanLeave() => !closed && Compact && compactDetailOpen && ChatVisible && chatPane.CanSwipeBack &&
+            workspaceGrid.IsEffectivelyEnabled && !inspectorOpen && !sheetScrim.IsVisible && !sharedScrim.IsVisible &&
+            !workspaceBusy;
+        chatSwipeBack = new SwipeDismissal(chatPane, detailContainer, vertical: false, MotionPrefs.DialogOut(false),
             e => CanLeave() && !StartsOnInput(e),
             (distance, speed) => HorizontalSwipePager.ShouldCommitSwipe(distance, 0, speed, Bounds.Width),
-            () => { if (CanLeave()) Back(); }, () => MotionReduced);
+            () => { if (CanLeave()) TryBack(fromChatSwipe: true); }, () => MotionReduced,
+            visible =>
+            {
+                revealChatList = visible;
+                ProjectLayout();
+            }, CanLeave);
     }
 
     internal void BindRootTabSwipe()

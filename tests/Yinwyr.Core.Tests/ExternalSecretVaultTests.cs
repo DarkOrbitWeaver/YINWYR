@@ -148,6 +148,51 @@ public sealed class ExternalSecretVaultTests
         }
     }
 
+    [Fact]
+    public async Task PassphraseProtectorRoundTripsAndRejectsTampering()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var protector = new PassphraseVaultKeyProtector(
+            _ => Task.FromResult("correct horse battery staple"),
+            _ => Task.FromResult("correct horse battery staple"));
+        Assert.True(protector.ProbeQualification().CanProtectKeys);
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] context = "yinwyr-vault-v1"u8.ToArray();
+        try
+        {
+            byte[] envelope = await protector.WrapAsync(key, context, default);
+            Assert.Equal("YVP1"u8.ToArray(), envelope[..4]);
+            Assert.Equal(key, await protector.UnwrapAsync(envelope, context, default));
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => protector.UnwrapAsync(envelope, "yinwyr-admin-v1"u8.ToArray(), default));
+
+            byte[] tampered = envelope.ToArray();
+            tampered[^1] ^= 1;
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => protector.UnwrapAsync(tampered, context, default));
+
+            var wrong = new PassphraseVaultKeyProtector(_ => Task.FromResult("wrong horse battery staple"));
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => wrong.UnwrapAsync(envelope, context, default));
+
+            var tooShort = new PassphraseVaultKeyProtector(_ => Task.FromResult("short"), _ => Task.FromResult("short"));
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => tooShort.WrapAsync(key, context, default));
+
+            var store = new ProtectedVault(root, protector);
+            using (var vault = await store.CreateWithRequiredUnlockKeyAsync())
+            {
+                Assert.Equal(AppLockMode.RequireUnlockKey, vault.ReadPrivacyPreferences().LockMode);
+                vault.SaveDraft("note", "high risk", 1);
+            }
+            Assert.True(store.HasExternalUnlock);
+            Assert.False(store.HasDeviceUnlock);
+            using (var reopened = await store.OpenAsync())
+                Assert.Equal("ok", reopened.VerifyIntegrity());
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => new ProtectedVault(root, wrong).OpenAsync());
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
     private sealed class TestQualification(IVaultKeyProtector inner) : IVaultKeyProtector
     {
         public PlatformQualificationReport ProbeQualification() =>

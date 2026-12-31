@@ -19,7 +19,7 @@ public sealed class PreviewApplication : AvaloniaAndroidApplication<App>
 {
     public PreviewApplication(IntPtr handle, JniHandleOwnership transfer) : base(handle, transfer) { }
 
-    protected override AppBuilder CustomizeAppBuilder(AppBuilder builder) => App.UseAndroidEmojiFont(builder);
+    protected override AppBuilder CustomizeAppBuilder(AppBuilder builder) => App.UseEmojiFallbacks(builder);
 }
 
 [Activity(Label = "YINWYR Layout Preview", MainLauncher = true, Exported = true,

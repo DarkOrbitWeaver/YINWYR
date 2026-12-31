@@ -1217,11 +1217,10 @@ public sealed partial class AccountHost
     {
         if (lockMode == AppLockMode.RequireUnlockKey || !Store().CanUseDeviceUnlock)
         {
-            var protector = new ExternalSecretVaultKeyProtector(
+            var protector = new PassphraseVaultKeyProtector(
                 token => opening
-                    ? PromptForKeyAsync("Verify to open", "Enter your saved unlock key to open the file in another app.", token)
-                    : PromptForKeyAsync("Verify download", $"Enter your saved unlock key to save an unencrypted copy to {destination}.", token),
-                hardware("vault"));
+                    ? PromptForPassphraseAsync("Verify to open", "Enter your vault passphrase to open the file in another app.", token)
+                    : PromptForPassphraseAsync("Verify download", $"Enter your vault passphrase to save an unencrypted copy to {destination}.", token));
             await new ProtectedVault(directory, protector).VerifyUnlockAsync(vault!, ct);
             return true;
         }
