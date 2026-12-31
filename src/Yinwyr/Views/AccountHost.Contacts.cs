@@ -3,6 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Identity;
+using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
@@ -42,6 +43,7 @@ public sealed partial class AccountHost
         OperationCanceledException => "Cancelled.",
         LocalProfileException => ex.Message,
         ScreenProtectionException => ex.Message,
+        DeviceVerificationUnavailableException => ex.Message,
         Yinwyr.Core.Transport.ServiceClockException => "Check this device's date and time, then try again.",
         SessionExpiredException => "Your sign-in expired. Sign in again to continue.",
         Yinwyr.Core.Transport.GroupOrderingDisabledException => "The service isn't handling device changes right now, and this chat needs them. Your message is kept.",
@@ -65,7 +67,7 @@ public sealed partial class AccountHost
             if(shell is null || !await shell.FlushDraftsAsync()) throw new IOException("Drafts could not be saved.");
             await action(cancellation.Token);
         }
-        catch(Exception ex) when(ex is CryptographicException or IOException or HttpRequestException or
+        catch(Exception ex) when(ex is CryptographicException or IOException or HttpRequestException or DeviceVerificationUnavailableException or
             InvalidOperationException or ArgumentException or InvalidDataException or LocalProfileException or UnauthorizedAccessException or
             Microsoft.Data.Sqlite.SqliteException or OperationCanceledException or TimeoutException or System.Net.WebSockets.WebSocketException)
             {

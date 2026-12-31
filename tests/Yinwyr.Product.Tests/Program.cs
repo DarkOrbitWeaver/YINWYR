@@ -2503,6 +2503,7 @@ internal static partial class Program
 
     private static async Task ExerciseDeviceLimitAsync(MainWindow window, string? captures = null)
     {
+        await ExerciseAdministratorVerificationAsync();
         var pane = new SettingsPane();
         window.SetView(pane);
         AccountAvailability.SetDebugOverride(true);
@@ -8539,9 +8540,59 @@ internal static partial class Program
             Task.FromException<System.Net.Http.HttpResponseMessage>(
                 new System.Net.Http.HttpRequestException("Offline host fixture."));
     }
+    private static async Task ExerciseAdministratorVerificationAsync()
+    {
+        using var device = new TestDeviceProtector();
+        byte[] seed = RandomNumberGenerator.GetBytes(32);
+        byte[] context = "administrator test"u8.ToArray();
+        int approvals = 0;
+        bool allowApproval = false;
+        Task VerifyAsync(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            approvals++;
+            if (!allowApproval) throw new OperationCanceledException();
+            return Task.CompletedTask;
+        }
+
+        var action = new VerifiedAdministratorProtector(device, VerifyAsync);
+        byte[] wrapped = await action.WrapAsync(seed, context, default);
+        Require(approvals == 0, "Account creation does not ask to unwrap an existing key.");
+        bool refused = false;
+        try
+        {
+            await action.UnwrapAsync(wrapped, context, default);
+        }
+        catch (OperationCanceledException) { refused = true; }
+        Require(refused && approvals == 1 && device.UnwrapCount == 0,
+            "A dismissed prompt never opens the administrator key.");
+
+        allowApproval = true;
+        byte[] first = await action.UnwrapAsync(wrapped, context, default);
+        byte[] second = await action.UnwrapAsync(wrapped, context, default);
+        Require(first.AsSpan().SequenceEqual(seed) && second.AsSpan().SequenceEqual(seed) && approvals == 2,
+            "Admission and welcome can use one confirmation.");
+        var nextAction = new VerifiedAdministratorProtector(device, VerifyAsync);
+        byte[] third = await nextAction.UnwrapAsync(wrapped, context, default);
+        Require(approvals == 3, "A separate administrator action needs its own confirmation.");
+        using var interrupted = new CancellationTokenSource();
+        var interruptedAction = new VerifiedAdministratorProtector(device, _ =>
+        {
+            interrupted.Cancel();
+            return Task.CompletedTask;
+        });
+        refused = false;
+        try { await interruptedAction.UnwrapAsync(wrapped, context, interrupted.Token); }
+        catch (OperationCanceledException) { refused = true; }
+        Require(refused && device.UnwrapCount == 3, "A cancelled action never opens the administrator key.");
+        foreach (byte[] secret in new[] { seed, first, second, third })
+            CryptographicOperations.ZeroMemory(secret);
+    }
+
     private sealed class TestDeviceProtector : IVaultKeyProtector, IDisposable
     {
         private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
+        public int UnwrapCount { get; private set; }
 
         public PlatformQualificationReport ProbeQualification() =>
             new(KeyProtectionKind.DeviceLocalKey, false, false, "Product test fixture device key",
@@ -8560,6 +8611,7 @@ internal static partial class Program
         public Task<byte[]> UnwrapAsync(byte[] wrappedBlob, byte[] purposeContext, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
+            UnwrapCount++;
             byte[] secret = new byte[32];
             try
             {

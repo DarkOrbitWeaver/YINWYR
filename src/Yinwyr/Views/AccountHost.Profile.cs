@@ -192,7 +192,8 @@ public sealed partial class AccountHost
             return (null, "Too many username changes. Try again later.");
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or
-            CryptographicException or OperationCanceledException or TimeoutException or Microsoft.Data.Sqlite.SqliteException)
+            CryptographicException or OperationCanceledException or TimeoutException or Microsoft.Data.Sqlite.SqliteException or
+            Yinwyr.Core.Platform.DeviceVerificationUnavailableException)
         {
             return (null, DescribeWorkspaceFailure(ex));
         }

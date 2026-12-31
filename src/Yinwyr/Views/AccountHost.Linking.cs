@@ -1707,6 +1707,8 @@ public sealed partial class AccountHost
 
     private static string DescribeDeviceApprovalFailure(Exception error) => error switch
     {
+        DeviceVerificationUnavailableException => error.Message,
+        OperationCanceledException => "Approval cancelled.",
         SessionExpiredException or ServiceClockException or HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }
             => DescribeWorkspaceFailure(error),
         _ => "Couldn't confirm approval. Check Devices before trying again."
@@ -2218,9 +2220,10 @@ public sealed partial class AccountHost
             BeginDeviceApproval(async ct =>
             {
                 if (!CanLink() || lifecycle is null) throw new CryptographicException("Device linking unavailable.");
-                var result = await lifecycle.ApproveDeviceRequestAsync(request, AdminProtector(), ct);
+                var administrator = AdminProtector();
+                var result = await lifecycle.ApproveDeviceRequestAsync(request, administrator, ct);
                 ct.ThrowIfCancellationRequested();
-                byte[] welcome = await lifecycle.CreateOwnerGroupWelcomeAsync(request, AdminProtector(), ct);
+                byte[] welcome = await lifecycle.CreateOwnerGroupWelcomeAsync(request, administrator, ct);
                 try
                 {
                     ct.ThrowIfCancellationRequested();
@@ -2320,7 +2323,9 @@ public sealed partial class AccountHost
     private static string DescribeRemovalFailure(Exception failure) => failure switch
     {
         PartialDeviceRevocationException partial => partial.Message,
-        CryptographicException or HttpRequestException or TimeoutException or OperationCanceledException =>
+        DeviceVerificationUnavailableException => failure.Message,
+        OperationCanceledException => "Removal cancelled.",
+        CryptographicException or HttpRequestException or TimeoutException =>
             "Couldn't confirm removal. Check your devices before retrying.",
         _ => DescribeWorkspaceFailure(failure)
     };

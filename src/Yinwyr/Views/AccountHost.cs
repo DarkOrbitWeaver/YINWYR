@@ -247,9 +247,27 @@ public sealed partial class AccountHost : UserControl
     private IVaultKeyProtector AdminProtector()
     {
 #if DEBUG
-        if (debugHooks?.OverrideProtector?.Invoke("administrator") is { } overridden) return overridden;
+        if (debugHooks?.OverrideProtector?.Invoke("administrator") is { } overridden)
+            return verifyDevice is null ? overridden : new VerifiedAdministratorProtector(overridden, VerifyAdministratorAsync);
 #endif
-        return DeviceProtector() ?? Protector("administrator");
+        if (DeviceProtector() is not { } device) return Protector("administrator");
+        return new VerifiedAdministratorProtector(device, VerifyAdministratorAsync);
+    }
+
+    private async Task VerifyAdministratorAsync(CancellationToken ct)
+    {
+        await Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            ct.ThrowIfCancellationRequested();
+            long generation = fence.CurrentGeneration;
+            if (pinLocked || platformContentHidden || stopped || stopping || locking is not null)
+                throw new OperationCanceledException();
+            bool confirmed = await ConfirmDevicePresenceAsync("Confirm this device or account change.", ct);
+            ct.ThrowIfCancellationRequested();
+            if (!confirmed || !fence.IsStillValid(generation) || pinLocked || platformContentHidden ||
+                stopped || stopping || locking is not null)
+                throw new OperationCanceledException();
+        });
     }
 
     private ProtectedVault Store()
