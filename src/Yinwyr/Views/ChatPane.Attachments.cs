@@ -224,7 +224,7 @@ internal sealed partial class ChatPane
         if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, caption);
         if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(message, info, caption, open, inlineFooter);
         if (info.Kind == AttachmentKind.Voice) return BuildVoiceAttachment(message, info, caption, open, inlineFooter);
-        return BuildFileAttachment(message, info, caption, open);
+        return BuildFileAttachment(message, info, caption, open, inlineFooter);
     }
 
     private void ActivateAttachment(MessageEntry message, Action open)
@@ -1193,7 +1193,8 @@ internal sealed partial class ChatPane
         visuals.Waveform.SetProgress(progress);
     }
 
-    private Control BuildFileAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
+    private Control BuildFileAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open,
+        Control? footer)
     {
         bool canOpen = info.Kind == AttachmentKind.Text ||
             ExternalAttachmentOpeningAvailable && AttachmentOpenFile.MimeType(info) is not null;
@@ -1219,25 +1220,42 @@ internal sealed partial class ChatPane
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
         });
-        details.Children.Add(new TextBlock
+        var metadata = new TextBlock
         {
             Text = $"{AttachmentKindLabel(info.Kind)} · {AttachmentPresentation.Size(info.Size)}",
             Foreground = SecondaryBrush,
-            FontSize = 11.5
-        });
+            FontSize = 11.5,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var secondary = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8,
+            Children = { metadata }
+        };
+        if (footer is not null)
+        {
+            Grid.SetColumn(footer, 1);
+            secondary.Children.Add(footer);
+        }
+        details.Children.Add(secondary);
         var row = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnDefinitions = new ColumnDefinitions(canOpen ? "Auto,*" : "Auto,*,Auto"),
             ColumnSpacing = 10,
             VerticalAlignment = VerticalAlignment.Center,
-            Children =
-            {
-                icon, details,
-                new TextBlock { Text = action, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center }
-            }
+            Children = { icon, details }
         };
         Grid.SetColumn(details, 1);
-        Grid.SetColumn(row.Children[2], 2);
+        if (!canOpen)
+        {
+            var download = Icons.Stroke(Icons.Download, 18, PrimaryBrush);
+            download.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(download, 2);
+            row.Children.Add(download);
+        }
         var card = new Button
         {
             Content = row,
@@ -1251,6 +1269,7 @@ internal sealed partial class ChatPane
         card.Classes.Add("link");
         card.Classes.Add("attachment-body");
         AutomationProperties.SetName(card, $"{action} {info.Name}");
+        if (!canOpen) ToolTip.SetTip(card, action);
         card.Click += (_, _) => ActivateAttachment(message, open);
         var stack = new StackPanel { Spacing = 6 };
         stack.Children.Add(card);

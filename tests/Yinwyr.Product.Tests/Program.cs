@@ -4801,6 +4801,12 @@ internal static partial class Program
             "Non-image attachments use the file tile with kind and size.");
         Require(!fileButton.GetVisualDescendants().OfType<Image>().Any(i => i.Source is not null),
             "Non-image attachments never render an image preview.");
+        var fileDetails = fileButton.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Text?.StartsWith("File ·", StringComparison.Ordinal) == true);
+        var fileTime = fileButton.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "12:31");
+        Require(Math.Abs(fileDetails.TranslatePoint(default, fileButton)!.Value.Y -
+                         fileTime.TranslatePoint(default, fileButton)!.Value.Y) < 2,
+            "The file timestamp stays on the file details line.");
         Border MessageBubble(string id) => pane.GetVisualDescendants().OfType<Border>()
             .Single(b => b.Tag is MessageEntry m && m.Id == id);
         Require(MessageBubble("img").Classes.Contains("inline-media") &&
@@ -4921,11 +4927,16 @@ internal static partial class Program
             "A remote-only image clearly says it needs loading instead of looking like a broken preview.");
         Capture(window, captures, "attachment-remote-image.png");
         pane.VideoPlaybackAvailable = true;
+        pane.ExternalAttachmentOpeningAvailable = true;
         byte[] posterBytes = encoded.ToArray();
         pane.CachedVideoPosterReader = (_, eventId, ct) => Task.FromResult<DecodedAttachmentImage?>(
             eventId == "vid" ? AttachmentImageDecoder.DecodeThumbnail(posterBytes, ct, 320) : null);
         pane.LoadConversation(chat, "", null, false);
         await SettleAsync(window);
+        var openFile = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Open roadmap.pdf");
+        Require(openFile.Content is Grid { Children.Count: 2 },
+            "An openable file uses the card as its only visible action.");
         videoDownload = attachmentOpened = null;
         var playableVideo = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Open video walk.mov");

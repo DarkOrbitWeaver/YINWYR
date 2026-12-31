@@ -1800,8 +1800,9 @@ internal sealed partial class ChatPane : UserControl
             else if (albumMessages.All(m => m.Delivery == MessageDeliveryState.Synced)) markerDelivery = MessageDeliveryState.Synced;
             else if (albumMessages.All(m => m.Delivery == MessageDeliveryState.Saved)) markerDelivery = MessageDeliveryState.Saved;
         }
+        bool saved = current?.IsSelfConversation == true;
         StackPanel? meta = null;
-        if (showFooter)
+        if (showFooter || (saved && msg.IsOwn && !msg.IsWithdrawn))
         {
             meta = new StackPanel
             {
@@ -1809,13 +1810,16 @@ internal sealed partial class ChatPane : UserControl
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            meta.Children.Add(new TextBlock
+            if (showFooter)
             {
-                Text = msg.IsEdited && !msg.IsWithdrawn ? $"Edited · {msg.Timestamp}" : msg.Timestamp,
-                FontSize = 11.5, Foreground = SecondaryBrush,
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            if (msg.IsOwn) meta.Children.Add(DeliveryGlyph(markerDelivery, current?.IsSelfConversation == true));
+                meta.Children.Add(new TextBlock
+                {
+                    Text = msg.IsEdited && !msg.IsWithdrawn ? $"Edited · {msg.Timestamp}" : msg.Timestamp,
+                    FontSize = 11.5, Foreground = SecondaryBrush,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            if (msg.IsOwn) meta.Children.Add(DeliveryGlyph(markerDelivery, saved));
         }
 
         SelectableTextBlock? selectableBody = null;
@@ -1831,7 +1835,7 @@ internal sealed partial class ChatPane : UserControl
         }
         else if (CanViewAttachments && msg.Attachment is { } info)
         {
-            bool inlineFooter = info.Kind == AttachmentKind.Audio ||
+            bool inlineFooter = info.Kind is AttachmentKind.Audio or AttachmentKind.File or AttachmentKind.Text ||
                 info.Kind == AttachmentKind.Voice && string.IsNullOrWhiteSpace(info.Caption);
             body = AttachmentMessageBody(msg, info, albumMessages, inlineFooter ? meta : null);
             if (inlineFooter) meta = null;
@@ -1859,18 +1863,6 @@ internal sealed partial class ChatPane : UserControl
             else contentStack.Children.Add(new MessageBodyLayout(body, meta, 21 * textScale));
         }
         else contentStack.Children.Add(body);
-
-        if (!showFooter && !msg.IsWithdrawn && msg.IsOwn && current?.IsSelfConversation == true)
-        {
-            // Grouped saved messages keep a compact state marker on every item.
-            var marker = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Right
-            };
-            marker.Children.Add(DeliveryGlyph(markerDelivery, true));
-            contentStack.Children.Add(marker);
-        }
 
         if (!msg.IsWithdrawn && msg.Attachment is null)
         {
