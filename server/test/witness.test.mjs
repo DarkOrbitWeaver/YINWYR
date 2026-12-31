@@ -157,6 +157,27 @@ it("answers every batch entry in request order and never signs for an account it
   }
 });
 
+it("keeps at most four upstream lookups in flight", async () => {
+  let active = 0;
+  let peak = 0;
+  const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    active++;
+    peak = Math.max(peak, active);
+    await Promise.resolve();
+    active--;
+    return new Response(null, { status: 404 });
+  });
+  try {
+    const accounts = Array.from({ length: 8 }, (_, i) => new Uint8Array(32).fill(i));
+    const response = await witness.fetch(batchRequest(batchBody(accounts)), openEnv());
+    expect(response.status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(8);
+    expect(peak).toBe(4);
+  } finally {
+    upstream.mockRestore();
+  }
+});
+
 it("refuses a batch that is empty, oversized, or names one account twice", async () => {
   const env = openEnv();
   expect((await witness.fetch(batchRequest(batchBody([])), env)).status).toBe(400);

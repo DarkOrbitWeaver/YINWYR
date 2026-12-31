@@ -31,6 +31,7 @@ const MAX_CONTROL_LOG_BYTES = 16_000_000;
 const PAGE_LIMIT = 32;
 const MAX_PAGES = 128;
 const MAX_BATCH_ENTRIES = 8;
+const BATCH_LOOKUP_CONCURRENCY = 4;
 const BATCH_OK = 0;
 const BATCH_ACCOUNT_NOT_FOUND = 1;
 const BATCH_LOG_VERIFICATION_FAILED = 2;
@@ -172,8 +173,10 @@ async function fetchControlLog(origin: string, accountId: Uint8Array): Promise<U
       redirect: "manual",
       signal: AbortSignal.timeout(8000),
     });
-    if (resp.status === 404) return records.length === 0 ? [] : null;
-    if (resp.status !== 200) return null;
+    if (resp.status !== 200) {
+      await resp.body?.cancel();
+      return resp.status === 404 && records.length === 0 ? [] : null;
+    }
 
     const raw = await readBounded(resp.body, PAGE_LIMIT * MAX_CONTROL_RECORD_BYTES + 4096);
     if (!raw) return null;
@@ -527,21 +530,26 @@ async function handleHeadBatch(request: Request, env: WitnessEnv): Promise<Respo
     entries.push({ accountId, expectedHead, nonce });
   }
 
-  // Entries come back in request order. One failing account does not stop the others.
   const results: CborValue[] = [];
-  for (const entry of entries) {
-    const outcome = await verifyAccountHead(env, entry.accountId, entry.expectedHead);
-    if (outcome.status !== BATCH_OK || !outcome.head) {
-      results.push(new Map<number, CborValue>([[1, outcome.status], [2, entry.accountId]]));
-      continue;
+  // Leave room below the Worker's open-connection limit. Reply in request order.
+  for (let start = 0; start < entries.length; start += BATCH_LOOKUP_CONCURRENCY) {
+    const group = entries.slice(start, start + BATCH_LOOKUP_CONCURRENCY);
+    const outcomes = await Promise.all(group.map(entry =>
+      verifyAccountHead(env, entry.accountId, entry.expectedHead)));
+    for (const [index, entry] of group.entries()) {
+      const outcome = outcomes[index]!;
+      if (outcome.status !== BATCH_OK || !outcome.head) {
+        results.push(new Map<number, CborValue>([[1, outcome.status], [2, entry.accountId]]));
+        continue;
+      }
+      const nowSec = outcome.nowSec as number;
+      const sig = await signHead(env, outcome.head, entry.nonce, nowSec);
+      results.push(new Map<number, CborValue>([
+        [1, BATCH_OK],
+        [2, entry.accountId],
+        [3, encodeHeadCommitment(outcome.head, entry.nonce, nowSec, sig)],
+      ]));
     }
-    const nowSec = outcome.nowSec as number;
-    const sig = await signHead(env, outcome.head, entry.nonce, nowSec);
-    results.push(new Map<number, CborValue>([
-      [1, BATCH_OK],
-      [2, entry.accountId],
-      [3, encodeHeadCommitment(outcome.head, entry.nonce, nowSec, sig)],
-    ]));
   }
   return cborResponse(200, encodeCbor(new Map<number, CborValue>([[1, results]])));
 }
