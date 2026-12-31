@@ -280,6 +280,8 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
             {
                 var items = ((List<object>)fields[1]).Cast<Dictionary<long, object>>().ToList();
                 if (!packagesByDevice.TryGetValue(session!.Device, out var own)) packagesByDevice[session.Device] = own = [];
+                if (items.All(i => own.Contains(Hex(i[1])) && packages[Hex(i[1])].Package.AsSpan().SequenceEqual((byte[])i[2])))
+                    return Ok(Map((1, (long)items.Count)));
                 if (items.Any(i => packages.ContainsKey(Hex(i[1]))) || items.Count + own.Count(r => packages[r].ClaimedBy is null) > 16)
                     return Error(HttpStatusCode.Conflict, "package_conflict");
                 foreach (var item in items)

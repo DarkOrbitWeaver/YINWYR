@@ -12,16 +12,47 @@ internal sealed record OutgoingIntroduction(byte[] DeliveryId, byte[]? Record, l
 public sealed partial class EncryptedVault
 {
     // Stored before the upload, so a Welcome made for the package can always be opened.
-    internal void StoreUploadedPackage(byte[] reference, byte[] initPrivate, byte[] leafPrivate, long now) => RunWriteTransaction((conn, tx) =>
+    internal void StoreUploadedPackage(byte[] reference, byte[] initPrivate, byte[] leafPrivate, byte[] package, long now) => RunWriteTransaction((conn, tx) =>
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "INSERT INTO uploaded_key_packages(ref_hex,init_private,leaf_private,created_at) VALUES($ref,$init,$leaf,$now);";
+        cmd.CommandText = """
+            INSERT INTO uploaded_key_packages(ref_hex,init_private,leaf_private,created_at,pending_upload)
+            VALUES($ref,$init,$leaf,$now,$package);
+            """;
         cmd.Parameters.AddWithValue("$ref", Convert.ToHexString(reference));
         cmd.Parameters.AddWithValue("$init", initPrivate);
         cmd.Parameters.AddWithValue("$leaf", leafPrivate);
+        cmd.Parameters.AddWithValue("$package", package);
         cmd.Parameters.AddWithValue("$now", now);
         cmd.ExecuteNonQuery();
+    });
+
+    internal List<(byte[] Reference, byte[] PackageBytes, long CreatedAt)> LoadPendingPackageUploads(int limit) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT ref_hex,pending_upload,created_at FROM uploaded_key_packages
+            WHERE pending_upload IS NOT NULL ORDER BY created_at,ref_hex LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$limit", limit);
+        var pending = new List<(byte[], byte[], long)>();
+        using var rows = cmd.ExecuteReader();
+        while (rows.Read()) pending.Add((Convert.FromHexString(rows.GetString(0)), (byte[])rows[1], rows.GetInt64(2)));
+        return pending;
+    });
+
+    internal void FinishPackageUpload(IEnumerable<byte[]> references) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE uploaded_key_packages SET pending_upload=NULL WHERE ref_hex=$ref;";
+        var reference = cmd.Parameters.Add("$ref", SqliteType.Text);
+        foreach (var bytes in references)
+        {
+            reference.Value = Convert.ToHexString(bytes);
+            cmd.ExecuteNonQuery();
+        }
     });
 
     internal UploadedPackageMaterial? LoadUploadedPackage(byte[] reference) => RunRead(conn =>

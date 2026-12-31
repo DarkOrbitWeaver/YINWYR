@@ -336,7 +336,7 @@ export async function handlePackagesUpload(
        SELECT * FROM input
        WHERE NOT EXISTS (
                SELECT 1 FROM key_packages k JOIN input i ON i.package_ref = k.package_ref
-               WHERE k.device_id != ? OR k.claimed_at IS NOT NULL OR k.expires_at <= ?)
+               WHERE k.device_id != ? OR k.package_bytes != i.package_bytes OR k.claimed_at IS NOT NULL OR k.expires_at <= ?)
          AND (SELECT COUNT(*) FROM key_packages
               WHERE device_id = ? AND claimed_at IS NULL AND expires_at > ?
                 AND package_ref NOT IN (SELECT package_ref FROM input)) +
@@ -347,11 +347,15 @@ export async function handlePackagesUpload(
   ).bind(...bindings).run();
   const changes = inserted.meta?.changes ?? 0;
   if (changes !== rows.length) {
+    // A lost reply can be retried after a package was claimed. Confirm the original
+    // upload without making the package claimable again.
     const existing = await env.YINWYR_ACCOUNTS.prepare(
-      `SELECT COUNT(*) AS cnt FROM key_packages
-       WHERE device_id = ? AND claimed_at IS NULL AND expires_at > ?
-         AND package_ref IN (${rows.map(() => "?").join(",")})`
-    ).bind(session.deviceId, nowSec, ...rows.map(row => row.refHex)).first<{ cnt: number }>();
+      `WITH input(package_ref, package_bytes, expires_at) AS (VALUES ${valuesSql})
+       SELECT COUNT(*) AS cnt FROM key_packages k
+       JOIN input i ON i.package_ref = k.package_ref AND i.package_bytes = k.package_bytes
+       WHERE k.device_id = ? AND k.expires_at > ?`
+    ).bind(...rows.flatMap(row => [row.refHex, row.pkgBytes, row.expiresAt]), session.deviceId, nowSec)
+      .first<{ cnt: number }>();
     if ((existing?.cnt ?? 0) !== rows.length) {
       throw new ApiError(409, "package_conflict", "KeyPackage reference is unavailable or the device quota is full.");
     }

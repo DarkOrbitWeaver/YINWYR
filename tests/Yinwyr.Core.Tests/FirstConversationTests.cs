@@ -486,6 +486,30 @@ public sealed class FirstConversationTests
         AssertTexts(requester, creator, "hello");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InterruptedKeyPackageUploadKeepsTheKeyForAnIncomingMessage(bool accepted)
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        service.FailPath = "/v1/packages/upload";
+        service.FailAfterStore = accepted;
+        await SyncOnceAsync(requester);
+        Assert.Equal(accepted ? 8 : 0, service.PackagesLeft(requester.DeviceId));
+        Assert.Equal(8, requester.Vault.LoadPendingPackageUploads(8).Count);
+
+        service.FailPath = null;
+        if (!accepted) await SyncOnceAsync(requester);
+        await IntroduceAsync(creator, requester, "hello");
+        await SyncAsync(requester, creator);
+        AssertTexts(requester, creator, "hello");
+        Assert.Empty(requester.Vault.LoadPendingPackageUploads(8));
+        Assert.Equal(16, service.PackagesLeft(requester.DeviceId));
+    }
+
     [Fact]
     public async Task TheSenderCanDeleteAnUploadedFile()
     {

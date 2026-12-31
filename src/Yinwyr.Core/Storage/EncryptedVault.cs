@@ -13,7 +13,7 @@ public sealed partial class EncryptedVault : IDisposable
     // 4 = message-first introductions (contacts.is_new_person, uploaded
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
-    internal const int CurrentSchemaVersion = 16;
+    internal const int CurrentSchemaVersion = 17;
 
     // The oldest vault schema a supported release wrote: v0.1.0-beta.1. EnsureSchema must keep every step a
     // vault of this version needs, and OldestSupportedVaultTests opens one directly on the current version.
@@ -433,7 +433,8 @@ public sealed partial class EncryptedVault : IDisposable
                 init_private BLOB NOT NULL,
                 leaf_private BLOB NOT NULL,
                 created_at INTEGER NOT NULL,
-                checked_at INTEGER NOT NULL DEFAULT 0
+                checked_at INTEGER NOT NULL DEFAULT 0,
+                pending_upload BLOB NULL
             );
 
             CREATE TABLE IF NOT EXISTS outgoing_introductions (
@@ -1002,6 +1003,7 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "contacts", "is_new_person", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "uploaded_key_packages", "checked_at", "INTEGER NOT NULL DEFAULT 0");
+            EnsureColumn(conn, tx, "uploaded_key_packages", "pending_upload", "BLOB NULL");
             EnsureColumn(conn, tx, "conversations", "is_hidden_local", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "conversations", "conversation_kind",
                 "INTEGER NOT NULL DEFAULT 0 CHECK(conversation_kind IN(0,1,2))");

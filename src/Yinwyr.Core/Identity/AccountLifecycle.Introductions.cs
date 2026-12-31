@@ -293,29 +293,32 @@ public sealed partial class AccountLifecycle
         vault.SetKeyPackageStockChecked(0);
     }
 
-    // Someone who writes to us first needs one of our one-use KeyPackages from the service. The service never says
-    // how many are left, so we count our own unused uploads and top them up to the service's per-device limit.
-    // Our count is never lower than the service's unclaimed count, so a top-up can't go over the limit.
     private async Task TopUpKeyPackagesAsync(CancellationToken token)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (vault.KeyPackageStockCheckedSince(now - PackageStockCheckSeconds)) return;
         vault.DeletePackagesCreatedBefore(now - PackageLifetimeSeconds);
+        var pending = vault.LoadPendingPackageUploads(PackageBatch);
+        if (pending.Count > 0 && !await UploadKeyPackageBatchAsync(pending, token).ConfigureAwait(false))
+        {
+            vault.SetKeyPackageStockChecked(now);
+            return;
+        }
+
         int missing = PackageStockTarget - vault.CountUploadedPackages();
         while (missing > 0)
         {
             int count = Math.Min(PackageBatch, missing);
-            if (!await UploadKeyPackageBatchAsync(count, now, token).ConfigureAwait(false)) break;
+            StoreKeyPackageBatch(count, now);
+            pending = vault.LoadPendingPackageUploads(count);
+            if (!await UploadKeyPackageBatchAsync(pending, token).ConfigureAwait(false)) break;
             missing -= count;
         }
         vault.SetKeyPackageStockChecked(now);
     }
 
-    // Returns false when the service refuses the batch as a conflict. Its keys are dropped in that case.
-    // Any other failure also drops them, so unusable keys never count toward the target.
-    private async Task<bool> UploadKeyPackageBatchAsync(int count, long now, CancellationToken token)
+    private void StoreKeyPackageBatch(int count, long now)
     {
-        var batch = new List<(byte[] Reference, byte[] PackageBytes, long ExpiresAtUnixSeconds)>(count);
         var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
         try
         {
@@ -323,27 +326,35 @@ public sealed partial class AccountLifecycle
             {
                 using var package = CreateDirectPackage(account, now, now + PackageLifetimeSeconds);
                 byte[] init = package.InitPrivateKey.ToArray(), leaf = package.EncryptionPrivateKey.ToArray();
-                vault.StoreUploadedPackage(package.Reference, init, leaf, now);
-                CryptographicOperations.ZeroMemory(init);
-                CryptographicOperations.ZeroMemory(leaf);
-                batch.Add((package.Reference, package.KeyPackage.EncodeMlsMessage(), now + PackageLifetimeSeconds));
+                try
+                {
+                    vault.StoreUploadedPackage(package.Reference, init, leaf, package.KeyPackage.EncodeMlsMessage(), now);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(init);
+                    CryptographicOperations.ZeroMemory(leaf);
+                }
             }
         }
         finally { ClearAccountSecrets(account); }
+    }
+
+    private async Task<bool> UploadKeyPackageBatchAsync(
+        List<(byte[] Reference, byte[] PackageBytes, long CreatedAt)> batch, CancellationToken token)
+    {
+        var items = batch.Select(x => (x.Reference, x.PackageBytes, x.CreatedAt + PackageLifetimeSeconds)).ToArray();
         try
         {
-            await wire.UploadKeyPackagesAsync(batch, token).ConfigureAwait(false);
+            await wire.UploadKeyPackagesAsync(items, token).ConfigureAwait(false);
+            vault.FinishPackageUpload(batch.Select(x => x.Reference));
             return true;
         }
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
         {
-            foreach (var (reference, _, _) in batch) vault.DeleteUploadedPackage(reference);
+            // An earlier attempt may have reached the service. Keep the private keys for any Welcome already sent.
+            vault.FinishPackageUpload(batch.Select(x => x.Reference));
             return false;
-        }
-        catch
-        {
-            foreach (var (reference, _, _) in batch) vault.DeleteUploadedPackage(reference);
-            throw;
         }
     }
 }

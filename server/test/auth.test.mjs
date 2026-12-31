@@ -343,7 +343,12 @@ it("keeps concurrent KeyPackage uploads within the device cap and expires claim 
     expect(decodeCborIntMap(firstClaim).get(1)).toEqual(packageBytes);
     await expect(handlePackagesUpload(env, bob.session, encodeCbor(new Map([[1, [new Map([
       [1, packageRef], [2, packageBytes], [3, now + 60],
+    ])]]])), now)).resolves.toBeInstanceOf(Uint8Array);
+    await expect(handlePackagesUpload(env, bob.session, encodeCbor(new Map([[1, [new Map([
+      [1, packageRef], [2, random(64)], [3, now + 60],
     ])]]])), now)).rejects.toMatchObject({ status: 409, code: "package_conflict" });
+    expect(db.prepare("SELECT COUNT(*) AS cnt FROM key_packages WHERE device_id = ? AND claimed_at IS NULL")
+      .get(toHex(bob.device)).cnt).toBe(0);
     const retry = await handlePackageClaim(env, alice.session, claimBody, now + 1);
     expect(decodeCborIntMap(retry).get(1)).toEqual(packageBytes);
     await expect(handlePackageClaim(env, alice.session, claimBody, now + 61))
