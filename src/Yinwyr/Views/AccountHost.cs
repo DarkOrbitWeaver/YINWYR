@@ -731,7 +731,8 @@ public sealed partial class AccountHost : UserControl
             var create = Primary("Create account");
             using var artwork = AssetLoader.Open(new Uri("avares://Yinwyr/Assets/privacy-wolves.png"));
             var wolves = Bitmap.DecodeToWidth(artwork, 512);
-            RadioButton PrivacyChoice(string label, string detail, int column)
+            const string highRiskUnavailable = "High risk setup is unavailable.";
+            RadioButton PrivacyChoice(string label, int column)
             {
                 var title = Note(label);
                 title.Foreground = Palette.Primary;
@@ -780,19 +781,18 @@ public sealed partial class AccountHost : UserControl
                 choice.PointerExited += (_, _) => Paint();
                 Paint();
                 AutomationProperties.SetName(choice, label);
-                AutomationProperties.SetHelpText(choice, detail);
                 return choice;
             }
 
-            var normal = PrivacyChoice("Normal user", "Friends see when you're online.", 0);
-            var careful = PrivacyChoice("High risk user", "Hide online status and typing.", 1);
+            var normal = PrivacyChoice("Normal user", 0);
+            var careful = PrivacyChoice("High risk user", 1);
             var choices = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 10 };
             Grid.SetColumn(careful, 1);
             choices.Children.Add(normal);
             choices.Children.Add(careful);
             normal.IsChecked = restrictActivity == false;
             careful.IsChecked = restrictActivity == true;
-            create.IsEnabled = restrictActivity.HasValue;
+            UpdatePrivacyChoice();
             normal.IsCheckedChanged += (_, _) => ChoosePrivacy(normal, false);
             careful.IsCheckedChanged += (_, _) => ChoosePrivacy(careful, true);
 
@@ -800,7 +800,13 @@ public sealed partial class AccountHost : UserControl
             {
                 if (choice.IsChecked != true) return;
                 restrictActivity = restricted;
-                create.IsEnabled = true;
+                UpdatePrivacyChoice();
+            }
+
+            void UpdatePrivacyChoice()
+            {
+                create.IsEnabled = restrictActivity == false;
+                error.Text = restrictActivity == true ? highRiskUnavailable : "";
             }
             var back = Link("Back");
 
@@ -810,18 +816,18 @@ public sealed partial class AccountHost : UserControl
                 displayNameEdited = false;
                 name.Text = savedDisplayName;
                 name.CaretIndex = savedDisplayName.Length;
-                error.Text = "";
+                UpdatePrivacyChoice();
             };
 
             void Submit()
             {
+                if (restrictActivity is not bool restricted || !create.IsEnabled) return;
                 if (!HandleRules.TryValidateCleanDisplayName(name.Text ?? "", out string displayName, out string validationError))
                 {
                     error.Text = validationError;
                     name.Focus();
                     return;
                 }
-                if (restrictActivity is not bool restricted || !create.IsEnabled) return;
                 create.IsEnabled = false;
                 string handleValue = savedHandle;
                 string secret = savedPassword;
@@ -1143,6 +1149,8 @@ public sealed partial class AccountHost : UserControl
     private async Task EnrollAsync(string handle, string name, string password, bool nameEdited, bool restrictActivity, CancellationToken ct)
     {
         if (!CanEnroll() || origin is null) throw new CryptographicException("Enrollment is unavailable.");
+        // High risk needs a qualified vault that opens only with a separate unlock secret.
+        if (restrictActivity) throw new EntryException("High risk setup is unavailable.");
         if (vault is null)
         {
             var store = Store();

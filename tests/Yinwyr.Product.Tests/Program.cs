@@ -2273,6 +2273,15 @@ internal static partial class Program
             Require(PrivacyChoice("Normal user").IsChecked != true && PrivacyChoice("High risk user").IsChecked != true,
                 "Signup requires an explicit privacy choice.");
             PrivacyChoice("High risk user").IsChecked = true;
+            Require(host.GetVisualDescendants().OfType<TextBlock>().Any(text =>
+                text.IsEffectivelyVisible && text.Text == "High risk setup is unavailable."),
+                "Signup explains why the High risk choice is unavailable.");
+            var create = host.GetVisualDescendants().OfType<Button>()
+                .Single(button => button.IsEffectivelyVisible && Equals(button.Content, "Create account"));
+            Require(!create.IsEnabled, "High risk signup cannot continue to a device-unlock vault.");
+            await ClickAsync("Create account");
+            Require(!Directory.EnumerateFiles(directory.FullName, "vault.*", SearchOption.AllDirectories).Any(),
+                "A blocked High risk signup leaves no vault.");
             await ClickAsync("Suggest another name");
             Require(Field("Display name").Text == "Mr. Smith", "Shuffle can use the title in the username.");
             Capture(window, captures, "enrollment-name-suggestion.png");
@@ -2288,6 +2297,8 @@ internal static partial class Program
             await ClickAsync("Continue");
             await EnterPasswordAsync();
             Require(Field("Display name").Text == "Nadia", "Changing a username preserves a manually edited display name.");
+            Require(PrivacyChoice("High risk user").IsChecked == true, "Going back preserves the privacy choice.");
+            PrivacyChoice("Normal user").IsChecked = true;
             await ClickAsync("Create account");
             var wait = Stopwatch.StartNew();
             while (wait.Elapsed < TimeSpan.FromSeconds(10) && !ShowsConflict())
@@ -2300,7 +2311,7 @@ internal static partial class Program
             Require(string.IsNullOrEmpty(Field("Password").Text), "Retrying enrollment starts with an empty password field.");
             await EnterPasswordAsync();
             Require(Field("Display name").Text == "Nadia", "Retrying enrollment preserves a manually chosen display name.");
-            Require(PrivacyChoice("High risk user").IsChecked == true, "A username conflict keeps the privacy choice.");
+            Require(PrivacyChoice("Normal user").IsChecked == true, "A username conflict keeps the privacy choice.");
 
             bool ShowsConflict() => host.GetVisualDescendants().OfType<TextBlock>().Any(text =>
                 text.IsEffectivelyVisible && text.Text == "That username is taken. Choose another.");
