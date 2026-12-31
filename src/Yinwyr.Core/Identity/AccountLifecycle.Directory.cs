@@ -48,8 +48,8 @@ public sealed partial class AccountLifecycle
     // Service authentication and current membership are separate authorities.
     // The witness is owner-configured and pinned; a service response never supplies it.
     // Confirms with Alpha's signed control chain and the pinned witness before a
-    // High risk device ever erases its local vault. Never trusts a raw relay 401.
-    public async Task<bool> VerifyOwnDeviceRemovedAsync(CancellationToken ct = default)
+    // device ever erases its local vault. Never trusts a raw relay 401.
+    public async Task<(bool Removed, bool EraseLocal)> ReadOwnRemovalProofAsync(CancellationToken ct = default)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
@@ -57,18 +57,23 @@ public sealed partial class AccountLifecycle
         {
             return await RunAsync(async token =>
             {
-                if (HasWitnessedClosureLocally()) return true;
+                if (HasWitnessedClosureLocally()) return (true, false);
                 var current = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-                return !current.OwnDeviceActive;
+                if (current.OwnDeviceActive) return (false, false);
+                var checkpoint = vault.ReadDirectoryCheckpoint();
+                return (true, current.Chain.ShouldEraseLocal(checkpoint.DeviceId));
             }, timeout.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or
             HttpRequestException or IOException or CryptographicException or InvalidDataException or
             InvalidOperationException)
         {
-            return false;
+            return (false, false);
         }
     }
+
+    public async Task<bool> VerifyOwnDeviceRemovedAsync(CancellationToken ct = default) =>
+        (await ReadOwnRemovalProofAsync(ct).ConfigureAwait(false)).Removed;
 
     private void NotifyIfTampered(FreshnessDecision decision)
     {
@@ -163,15 +168,15 @@ public sealed partial class AccountLifecycle
     }, ct);
 
     public Task<WitnessedDirectory> RevokeDeviceAsync(byte[] deviceId, IVaultKeyProtector adminProtector,
-        CancellationToken ct = default)
+        CancellationToken ct = default, bool eraseLocal = false)
     {
         if (deviceId.Length != 16) throw new ArgumentException("Invalid device identity.", nameof(deviceId));
         byte[] target = deviceId.ToArray();
-        return RunAsync(token => RevokeDeviceCoreAsync(target, adminProtector, null, token), ct);
+        return RunAsync(token => RevokeDeviceCoreAsync(target, adminProtector, null, eraseLocal, token), ct);
     }
 
     private async Task<WitnessedDirectory> RevokeDeviceCoreAsync(byte[] target,
-        IVaultKeyProtector adminProtector, byte[]? adminSeed, CancellationToken token)
+        IVaultKeyProtector adminProtector, byte[]? adminSeed, bool eraseLocal, CancellationToken token)
     {
         var checkpoint = vault.ReadDirectoryCheckpoint();
         if (checkpoint.DeviceId.AsSpan().SequenceEqual(target))
@@ -223,7 +228,7 @@ public sealed partial class AccountLifecycle
             ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.RevokeDevice,
             chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence + 1), chain.HeadDigest,
             chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
-            null, target, null, null, null, null, null, now);
+            null, target, null, null, null, null, null, now, EraseLocal: eraseLocal ? true : null);
         void SavePending(byte[] seed, byte[] record, ControlChainState state) =>
             vault.SavePendingRevocation(target, record);
         var updated = adminSeed is null
@@ -307,14 +312,14 @@ public sealed partial class AccountLifecycle
     // sequential, not atomic: confirmed removals stay removed if a later one
     // fails, and PartialDeviceRevocationException reports how far it got.
     public Task<WitnessedDirectory> RevokeAllOtherDevicesAsync(IReadOnlyList<byte[]> confirmedDevices,
-        IVaultKeyProtector adminProtector, CancellationToken ct = default)
+        IVaultKeyProtector adminProtector, CancellationToken ct = default, bool eraseLocal = false)
     {
         var confirmed = confirmedDevices.Select(id => id.ToArray()).ToArray();
-        return RunAsync(token => RevokeAllOtherDevicesCoreAsync(confirmed, adminProtector, token), ct);
+        return RunAsync(token => RevokeAllOtherDevicesCoreAsync(confirmed, adminProtector, eraseLocal, token), ct);
     }
 
     private async Task<WitnessedDirectory> RevokeAllOtherDevicesCoreAsync(byte[][] confirmed,
-        IVaultKeyProtector adminProtector, CancellationToken token)
+        IVaultKeyProtector adminProtector, bool eraseLocal, CancellationToken token)
     {
         var checkpoint = vault.ReadDirectoryCheckpoint();
         if (checkpoint.Unavailable) throw new InvalidOperationException("Account authority unavailable.");
@@ -350,7 +355,7 @@ public sealed partial class AccountLifecycle
             {
                 try
                 {
-                    current = await RevokeDeviceCoreAsync(target, adminProtector, seed, token).ConfigureAwait(false);
+                    current = await RevokeDeviceCoreAsync(target, adminProtector, seed, eraseLocal, token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or
                     CryptographicException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException or

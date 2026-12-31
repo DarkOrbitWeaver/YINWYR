@@ -77,7 +77,7 @@ export async function verifyControlSuccessor(
   };
   const base = [1,2,3,4,5,6,7,8,9,17];
   const needed = [...base, ...required[op]!];
-  const allowed = new Set([...needed, ...(op === 6 ? [16] : [])]);
+  const allowed = new Set([...needed, ...(op === 6 ? [16] : []), ...(op === 3 ? [20] : [])]);
   if (needed.some(k => !f.has(k)) || [...f.keys()].some(k => !allowed.has(k))) invalid();
   if (!bytes(f.get(2),32) || !bytes(f.get(5),48) || !bytes(f.get(7),1312) || !bytes(f.get(8),1312) ||
       !natural(f.get(3)) || !natural(f.get(4)) || !natural(f.get(17)) || f.get(6) !== 1) invalid();
@@ -125,6 +125,7 @@ export async function verifyControlSuccessor(
     }
     case 3: {
       if (!bytes(f.get(11),16) || !parsed.revokedDeviceId) invalid();
+      if (f.has(20) && typeof f.get(20) !== "boolean") invalid();
       // The device may have withdrawn its own access already (auth/revoke-self). It still has to come off
       // the signed roster, so what counts is that another active device stays.
       const target = toHex(parsed.revokedDeviceId);

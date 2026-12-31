@@ -9,6 +9,7 @@ public sealed class ControlChainState
     private readonly Dictionary<string, DeviceIdentityRecord> activeDevices = new(StringComparer.Ordinal);
     private readonly HashSet<string> historicalDeviceIds = new(StringComparer.Ordinal);
     private readonly List<DeviceIdentityRecord> removedDevices = [];
+    private readonly HashSet<string> eraseLocalDeviceIds = new(StringComparer.Ordinal);
     private readonly Dictionary<(ulong Gen, ulong Seq), byte[]> seenDigests = new();
     private readonly Dictionary<(ulong Gen, ulong Seq), byte[]> acceptedSigners = new();
 
@@ -173,6 +174,7 @@ public sealed class ControlChainState
             throw new InvalidDataException("Recovery requires a new device identity.");
         activeDevices.Clear();
         removedDevices.Clear();
+        eraseLocalDeviceIds.Clear();
         historicalDeviceIds.Add(replacementId);
         activeDevices[replacementId] = verified.TargetDevice;
         AdminPublicKey = verified.AdminPublicKey.ToArray();
@@ -220,6 +222,7 @@ public sealed class ControlChainState
                     throw new InvalidDataException("Cannot revoke last remaining device without account retirement.");
                 activeDevices.Remove(revKey);
                 removedDevices.Add(removed);
+                if (p.EraseLocal == true) eraseLocalDeviceIds.Add(revKey);
                 break;
 
             case ControlRecordType.TransferAdmin:
@@ -306,6 +309,9 @@ public sealed class ControlChainState
                 throw new InvalidDataException("Duplicate device public key rejected.");
         }
     }
+
+    public bool ShouldEraseLocal(ReadOnlySpan<byte> deviceId) =>
+        deviceId.Length == 16 && eraseLocalDeviceIds.Contains(Convert.ToHexString(deviceId));
 
     public bool IsAuthorizedMlsLeaf(ReadOnlySpan<byte> mlsSignaturePublicKey, ReadOnlySpan<byte> credentialIdentity)
     {

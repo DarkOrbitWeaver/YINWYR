@@ -13,6 +13,7 @@ using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Platform;
+using Yinwyr.Core.Storage;
 using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Views;
@@ -2252,23 +2253,29 @@ public sealed partial class AccountHost
         var target = chain.ActiveDevices.SingleOrDefault(d => d.DeviceId.AsSpan().SequenceEqual(id));
         if (target is null) return;
         ClearLinkPage();
+        var eraseOnline = ConfirmCheck("Erase its data if online");
+        eraseOnline.IsChecked = lockMode == AppLockMode.RequireUnlockKey;
         var remove = Primary("Remove device");
         remove.Classes.Remove("primary");
         remove.Classes.Add("danger");
         var cancel = Link("Cancel");
-        remove.Click += (_, _) => RunPageAction(remove, async ct =>
+        remove.Click += (_, _) =>
         {
-            if (!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
-            await RevokeDevicesCoreAsync([id], protector =>
-                lifecycle.RevokeDeviceAsync(id, protector, ct));
-            ct.ThrowIfCancellationRequested();
-            shell?.RefreshAccountSummary();
-            ShowShellContent();
-        }, DescribeRemovalFailure);
+            bool eraseLocal = eraseOnline.IsChecked == true;
+            RunPageAction(remove, async ct =>
+            {
+                if (!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
+                await RevokeDevicesCoreAsync([id], protector =>
+                    lifecycle.RevokeDeviceAsync(id, protector, ct, eraseLocal));
+                ct.ThrowIfCancellationRequested();
+                shell?.RefreshAccountSummary();
+                ShowShellContent();
+            }, DescribeRemovalFailure);
+        };
         cancel.Click += (_, _) => { ClearLinkPage(); ShowShellContent(); };
         Content = Page("Remove " + target.Label + "?",
             "This device will lose account access. Copies it already received remain.",
-            remove, cancel);
+            eraseOnline, remove, cancel);
         Touch();
     }
 
@@ -2288,25 +2295,31 @@ public sealed partial class AccountHost
             or Microsoft.Data.Sqlite.SqliteException) { return; }
         if (targets.Length == 0) return;
         ClearLinkPage();
+        var eraseOnline = ConfirmCheck(targets.Length == 1 ? "Erase its data if online" : "Erase their data if online");
+        eraseOnline.IsChecked = lockMode == AppLockMode.RequireUnlockKey;
         var remove = Primary(targets.Length == 1 ? "Remove other device" : "Remove other devices");
         remove.Classes.Remove("primary");
         remove.Classes.Add("danger");
         var cancel = Link("Cancel");
-        remove.Click += (_, _) => RunPageAction(remove, async ct =>
+        remove.Click += (_, _) =>
         {
-            if (!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
-            await RevokeDevicesCoreAsync(targets, protector =>
-                lifecycle.RevokeAllOtherDevicesAsync(targets, protector, ct));
-            ct.ThrowIfCancellationRequested();
-            shell?.RefreshAccountSummary();
-            ShowShellContent();
-        }, DescribeRemovalFailure);
+            bool eraseLocal = eraseOnline.IsChecked == true;
+            RunPageAction(remove, async ct =>
+            {
+                if (!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
+                await RevokeDevicesCoreAsync(targets, protector =>
+                    lifecycle.RevokeAllOtherDevicesAsync(targets, protector, ct, eraseLocal));
+                ct.ThrowIfCancellationRequested();
+                shell?.RefreshAccountSummary();
+                ShowShellContent();
+            }, DescribeRemovalFailure);
+        };
         cancel.Click += (_, _) => { ClearLinkPage(); ShowShellContent(); };
         Content = Page(targets.Length == 1 ? "Remove 1 other device?" : $"Remove {targets.Length} other devices?",
             targets.Length == 1
                 ? "The other device will lose account access. Copies it already received remain. This device stays linked."
                 : $"All {targets.Length} other devices will lose account access. Copies they already received remain. This device stays linked.",
-            remove, cancel);
+            eraseOnline, remove, cancel);
         Touch();
     }
 

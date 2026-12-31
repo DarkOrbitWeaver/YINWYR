@@ -47,7 +47,8 @@ public sealed record ControlPayload(
     ulong? DeletionFloor,
     long IssuedAtUnixSeconds,
     byte[]? MailboxCapabilityHash = null,
-    int? DiscoveryMode = null);
+    int? DiscoveryMode = null,
+    bool? EraseLocal = null);
 
 public static class ControlRecordCodec
 {
@@ -280,6 +281,8 @@ public static class ControlRecordCodec
             entries.Add((CborCanonicalWriter.EncodeInt(18), CborCanonicalWriter.EncodeBytes(p.MailboxCapabilityHash)));
         if (p.DiscoveryMode.HasValue)
             entries.Add((CborCanonicalWriter.EncodeInt(19), CborCanonicalWriter.EncodeInt(p.DiscoveryMode.Value)));
+        if (p.EraseLocal == true)
+            entries.Add((CborCanonicalWriter.EncodeInt(20), CborCanonicalWriter.EncodeBool(true)));
 
         using var w = new CborCanonicalWriter();
         w.WriteCanonicalMap(entries.ToArray());
@@ -303,6 +306,7 @@ public static class ControlRecordCodec
             DeviceIdentityRecord? dev = null;
             bool? syncEnabled = null;
             int? discoveryMode = null;
+            bool? eraseLocal = null;
             bool sawSyncGen = false, sawDelFloor = false;
             long issuedAt = 0;
             bool sawOp = false, sawRecGen = false, sawSeq = false, sawFloor = false, sawIssued = false;
@@ -336,6 +340,7 @@ public static class ControlRecordCodec
                     case 17: issuedAt = r.ReadInt64(); sawIssued = true; break;
                     case 18: mailboxHash = r.ReadBytes(32).ToArray(); break;
                     case 19: discoveryMode = r.ReadInt32(); break;
+                    case 20: eraseLocal = r.ReadBool(); break;
                     default: return false;
                 }
             }
@@ -358,12 +363,13 @@ public static class ControlRecordCodec
 
             int optional = (dev is null ? 0 : 1) | (revDev is null ? 0 : 2) | (newAdmin is null ? 0 : 4) |
                 (acceptSig is null ? 0 : 8) | (syncEnabled.HasValue ? 16 : 0) | (sawSyncGen ? 32 : 0) |
-                (sawDelFloor ? 64 : 0) | (mailboxHash is null ? 0 : 128) | (discoveryMode is null ? 0 : 256);
+                (sawDelFloor ? 64 : 0) | (mailboxHash is null ? 0 : 128) | (discoveryMode is null ? 0 : 256) |
+                (eraseLocal.HasValue ? 512 : 0);
             bool valid = op switch
             {
                 ControlRecordType.Genesis or ControlRecordType.RecoveryReset => optional == 113 && syncEnabled == false,
                 ControlRecordType.AddDevice => optional == 129,
-                ControlRecordType.RevokeDevice => optional == 2 && revDev is { Length: 16 },
+                ControlRecordType.RevokeDevice => optional is 2 or 514 && revDev is { Length: 16 },
                 ControlRecordType.TransferAdmin => optional == 12 && newAdmin is { Length: SignaturePrimitives.MlDsa44PublicKeySize } &&
                     acceptSig is { Length: SignaturePrimitives.MlDsa44SignatureSize },
                 ControlRecordType.RenameHandle or ControlRecordType.RetireAccount => optional == 0,
@@ -376,7 +382,7 @@ public static class ControlRecordCodec
             payload = new ControlPayload(
                 CurrentSchemaVersion, op, accountId, recGen, seq, prevDigest, protoFloor,
                 recPub, adminPub, handle, dev, revDev, newAdmin, acceptSig,
-                syncEnabled, sawSyncGen ? syncGen : null, sawDelFloor ? delFloor : null, issuedAt, mailboxHash, discoveryMode);
+                syncEnabled, sawSyncGen ? syncGen : null, sawDelFloor ? delFloor : null, issuedAt, mailboxHash, discoveryMode, eraseLocal);
             return true;
         }
         catch (InvalidDataException)

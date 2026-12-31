@@ -987,11 +987,14 @@ public sealed partial class AccountHost : UserControl
         {
             if (fence.IsStillValid(generation))
             {
-                if (lockMode == AppLockMode.RequireUnlockKey && lifecycle is { } active &&
-                    await active.VerifyOwnDeviceRemovedAsync(CancellationToken.None))
+                if (lifecycle is { } active)
                 {
-                    await WipeRevokedHighRiskDeviceAsync();
-                    return;
+                    var (removed, eraseLocal) = await active.ReadOwnRemovalProofAsync(CancellationToken.None);
+                    if (removed && (lockMode == AppLockMode.RequireUnlockKey || eraseLocal))
+                    {
+                        await WipeRevokedHighRiskDeviceAsync();
+                        return;
+                    }
                 }
                 deviceRemoved = true;
                 shell?.SetDeviceRemoved(true);

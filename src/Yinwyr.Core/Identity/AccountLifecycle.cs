@@ -306,7 +306,7 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
             {
                 try
                 {
-                    var current = await RevokeDeviceCoreAsync(target, adminProtector, adminSeed, token).ConfigureAwait(false);
+                    var current = await RevokeDeviceCoreAsync(target, adminProtector, adminSeed, false, token).ConfigureAwait(false);
                     removed++;
                     var actual = current.Chain.ActiveDevices.Select(d => d.DeviceId.ToArray()).ToArray();
                     if (!SameDevices(actual, ExpectedAfter(initialActive, targets, removed)))
