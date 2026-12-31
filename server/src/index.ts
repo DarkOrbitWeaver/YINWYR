@@ -109,7 +109,7 @@ export default {
           (["/v1/control","/v1/history/retire"].includes(url.pathname) && env.YINWYR_ENABLE_CONTROL !== "true") ||
           (url.pathname === "/v1/accounts" && env.YINWYR_ENABLE_ENROLLMENT !== "true") ||
           (url.pathname === "/v1/link/enroll" && (env.YINWYR_ENABLE_LINK !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
-          (url.pathname === "/v1/recovery/reset" && (env.YINWYR_ENABLE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
+          (url.pathname === "/v1/recovery/reset" && (env.YINWYR_ENABLE_CLEAN_DEVICE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
           (url.pathname.startsWith("/v1/link/drop/") && (env.YINWYR_ENABLE_LINK !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
           ((url.pathname.startsWith("/v1/owner/") || url.pathname==="/v1/inbox/sibling-put") && env.YINWYR_ENABLE_OWNER_RELAY!=="true")) {
         throw new ApiError(503, "authority_unavailable", "This feature is not enabled.");

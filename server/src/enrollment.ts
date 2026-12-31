@@ -19,7 +19,7 @@ function bytes(value: unknown, min: number, max = min): Uint8Array {
 
 export async function completeEnrollment(env: Env, body: Uint8Array, nowSec: number, recovery = false, admit?: () => Promise<void>): Promise<Uint8Array> {
   const ceremony = recovery ? "recover" : "register";
-  if (recovery ? env.YINWYR_ENABLE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true" : env.YINWYR_ENABLE_ENROLLMENT !== "true")
+  if (recovery ? env.YINWYR_ENABLE_CLEAN_DEVICE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true" : env.YINWYR_ENABLE_ENROLLMENT !== "true")
     throw new ApiError(503, "enrollment_unavailable", "Enrollment is not enabled.");
 
   const fields = decodeCborIntMap(body);

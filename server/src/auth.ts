@@ -27,7 +27,7 @@ export async function handleAuthStart(request: Request, env: Env, body: Uint8Arr
 
   if ((ceremony === "register" && env.YINWYR_ENABLE_ENROLLMENT !== "true") ||
       (ceremony === "link" && (env.YINWYR_ENABLE_LINK !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
-      (ceremony === "recover" && (env.YINWYR_ENABLE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
+      (ceremony === "recover" && (env.YINWYR_ENABLE_CLEAN_DEVICE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
       (ceremony === "reset" && env.YINWYR_ENABLE_RECOVERY !== "true")) {
     throw new ApiError(503, "enrollment_unavailable", "Enrollment has not been qualified.");
   }

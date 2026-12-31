@@ -115,7 +115,7 @@ it.each([
   using db = open();
   const env = {
     YINWYR_ACCOUNTS: directory(db), YINWYR_ENABLE_CALLS: "true", YINWYR_MAX_DAILY_REQUESTS: "1000",
-    YINWYR_ENABLE_CONTROL: "true", YINWYR_ENABLE_RECOVERY: "true",
+    YINWYR_ENABLE_CONTROL: "true", YINWYR_ENABLE_CLEAN_DEVICE_RECOVERY: "true",
     YINWYR_SFU_APP_ID: "a".repeat(32), YINWYR_SFU_SECRET: "f".repeat(64),
     YINWYR_INBOX: { idFromName: name => name, get: () => ({ fetch: async () => new Response(null, { status: 204 }) }) },
   };

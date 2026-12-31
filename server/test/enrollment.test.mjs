@@ -74,6 +74,9 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
     };
 
     const a = await make("real_alice");
+    await must(await post("auth/start", fields("recover", a.account, a.binding)), 503);
+    await must(await post("recovery/reset", fields()), 503);
+    await must(await post("auth/start", fields("reset", a.account, a.binding)), 200);
     const attempt = (f, k, v) => post("accounts", encodeCbor(new Map(f.body).set(k, v)));
     a.body = await a.makeBody();
     await must(await attempt(a, 7, bytes(64)), 401);

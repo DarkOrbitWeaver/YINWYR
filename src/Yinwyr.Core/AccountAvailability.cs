@@ -23,7 +23,7 @@ public static class AccountAvailability
     public const bool CanSignIn = true;
     public const bool CanCreateAccount = true;
     public static bool CanLinkDevices => true;
-    public static bool CanRecoverAccount => true;
+    public static bool CanRecoverAccount => false;
     public const bool CanSendMessages = true;
     public const bool CanSendAttachments = true;
     public static bool CanUseVoiceNotes => true;
