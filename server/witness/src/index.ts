@@ -425,7 +425,12 @@ interface HeadOutcome {
 // One account, verified from the operator's own control log. The batch route runs this once
 // per entry, so an entry that fails never stands in for an entry that passed.
 async function verifyAccountHead(env: WitnessEnv, accountId: Uint8Array, expectedHead: Uint8Array): Promise<HeadOutcome> {
-  const records = await fetchControlLog(env.YINWYR_MAIN_ORIGIN, accountId);
+  let records: Uint8Array[] | null;
+  try {
+    records = await fetchControlLog(env.YINWYR_MAIN_ORIGIN, accountId);
+  } catch {
+    return { status: BATCH_UPSTREAM_UNAVAILABLE };
+  }
   if (records === null) return { status: BATCH_UPSTREAM_UNAVAILABLE };
   if (records.length === 0) return { status: BATCH_ACCOUNT_NOT_FOUND };
   const head = await verifyControlLog(accountId, records);
@@ -562,7 +567,7 @@ export default {
       }
       const ip = request.headers.get("CF-Connecting-IP");
       if (!ip) return textResponse(503, "Witness unavailable");
-      // The limiter counts requests, so a batch spends one token for every account it carries.
+      // A batch spends one request. MAX_BATCH_ENTRIES bounds the work behind that request.
       const { success } = await env.YINWYR_WITNESS_BURST.limit({ key: ip });
       if (!success) {
         const response = textResponse(429, "Too many requests");

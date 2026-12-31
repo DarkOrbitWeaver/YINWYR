@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { decodeCborIntMap, encodeCbor } from "../src/cbor.ts";
 import witness from "../witness/src/index.ts";
 
@@ -22,7 +24,7 @@ it("limits witness work before the upstream lookup and fails closed when the lim
     const blocked = await request("192.0.2.1");
     expect(blocked.status).toBe(429);
     expect(blocked.headers.get("Retry-After")).toBe("10");
-    expect((await request("192.0.2.2")).status).toBe(503);
+    expect((await request("192.0.2.2")).status).toBe(502);
     expect((await request("192.0.2.2")).status).toBe(503);
     expect((await request(null)).status).toBe(503);
     expect(limit.mock.calls.map(([value]) => value.key)).toEqual(
@@ -56,10 +58,64 @@ function openEnv() {
   return { YINWYR_WITNESS_BURST: { limit: vi.fn().mockResolvedValue({ success: true }) }, YINWYR_MAIN_ORIGIN: "https://directory.test" };
 }
 
+it("signs eight fresh commitments with their own nonces", async () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(readFileSync(new URL("../witness/migrations/0001_witness.sql", import.meta.url), "utf8"));
+  const directory = {
+    prepare(sql) {
+      const statement = db.prepare(sql);
+      return { bind: (...args) => ({ run: async () => statement.run(...args), first: async () => statement.get(...args) }) };
+    },
+  };
+  const makeKey = () => crypto.subtle.generateKey("ML-DSA-44", true, ["sign", "verify"]);
+  const publicBytes = async key => new Uint8Array(await crypto.subtle.exportKey("raw-public", key.publicKey));
+  const [recovery, admin, key] = await Promise.all([makeKey(), makeKey(), makeKey()]);
+  const seed = Buffer.from(await crypto.subtle.exportKey("raw-seed", key.privateKey)).toString("base64");
+  const header = encodeCbor(new Map([[1, -48], [2, [-65537, -65538]], [-65537, 1001], [-65538, 1]]));
+  const entries = [];
+  const upstream = vi.spyOn(globalThis, "fetch");
+  try {
+    for (let i = 1; i <= 8; i++) {
+      const account = new Uint8Array(32).fill(i);
+      const nonce = new Uint8Array(16).fill(10 + i);
+      const payload = encodeCbor(new Map([[1, 1], [2, account], [3, 1], [4, 0], [5, new Uint8Array()],
+        [6, 1], [7, await publicBytes(recovery)], [8, await publicBytes(admin)], [14, false], [15, 0], [16, 0]]));
+      const aad = Buffer.concat([Buffer.from("yinwyr-control-v1"), account]);
+      const signature = new Uint8Array(await crypto.subtle.sign("ML-DSA-44", recovery.privateKey,
+        encodeCbor(["Signature1", header, new Uint8Array(aad), payload])));
+      const record = new Uint8Array([0xd2, ...encodeCbor([header, new Map(), payload, signature])]);
+      const head = new Uint8Array(await crypto.subtle.digest("SHA-384", record));
+      entries.push(new Map([[1, account], [2, head], [3, nonce]]));
+      upstream.mockResolvedValueOnce(new Response(encodeCbor(new Map([[1, [record]], [2, 1], [3, 0]]))));
+    }
+    const env = { ...openEnv(), YINWYR_WITNESS_DB: directory, YINWYR_WITNESS_SEED_B64: seed };
+    const response = await witness.fetch(batchRequest(encodeCbor(new Map([[1, entries]]))), env);
+    expect(response.status).toBe(200);
+    const reply = decodeCborIntMap(new Uint8Array(await response.arrayBuffer())).get(1);
+    expect(reply).toHaveLength(8);
+    expect(upstream).toHaveBeenCalledTimes(8);
+    for (const [i, item] of reply.entries()) {
+      expect(item.get(1)).toBe(0);
+      const proof = decodeCborIntMap(item.get(3));
+      const request = entries[i];
+      expect(proof.get(1)).toEqual(request.get(1));
+      expect(proof.get(4)).toEqual(request.get(2));
+      expect(proof.get(7)).toEqual(request.get(3));
+      const counter = value => { const bytes = Buffer.alloc(8); bytes.writeBigUInt64BE(BigInt(value)); return bytes; };
+      const body = Buffer.concat([Buffer.from("YINWYR-WITNESS-V1"), proof.get(1), counter(1), counter(0),
+        proof.get(4), counter(0), Uint8Array.of(0), proof.get(7), counter(proof.get(8))]);
+      expect(await crypto.subtle.verify("ML-DSA-44", key.publicKey, proof.get(9), body)).toBe(true);
+    }
+  } finally {
+    upstream.mockRestore();
+    db.close();
+  }
+});
+
 it("answers every batch entry in request order and never signs for an account it could not read", async () => {
   const upstream = vi.spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(new Response(null, { status: 404 }))
-    .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    .mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
   try {
     const response = await witness.fetch(batchRequest(batchBody([ACCOUNT_A, ACCOUNT_B])), openEnv());
     expect(response.status).toBe(200);
@@ -69,12 +125,12 @@ it("answers every batch entry in request order and never signs for an account it
     expect(entries).toHaveLength(2);
 
     const first = entries[0];
-    expect(first.get(1)).toBe(1);
+    expect(first.get(1)).toBe(4);
     expect(first.get(2)).toEqual(ACCOUNT_A);
     expect(first.has(3)).toBe(false);
 
     const second = entries[1];
-    expect(second.get(1)).toBe(4);
+    expect(second.get(1)).toBe(1);
     expect(second.get(2)).toEqual(ACCOUNT_B);
     expect(second.has(3)).toBe(false);
     expect(upstream).toHaveBeenCalledTimes(2);
